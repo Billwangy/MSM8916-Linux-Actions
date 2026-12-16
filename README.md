@@ -112,7 +112,7 @@ ssh root@192.168.100.1
 | Samba | `\\<设备IP>\share` | `svc up samba`，`user` 账号，共享 `/srv/files` |
 | dufs | `:5050` | `svc up dufs`，`admin`，支持 WebDAV |
 | FileBrowser | `:8081` | `svc up filebrowser`，`admin`，首次密码看日志 |
-| AriaNg + aria2 | `:6801`（RPC `:6800`） | `svc up aria2`，密钥在 `/etc/aria2/aria2.conf` |
+| AriaNg + aria2 | `:6801`（RPC `:6800`） | `svc up aria2`；打开 6801 会自动连本机 RPC，不用手填（密钥 `msm8916-aria2`，在 `/etc/aria2/aria2.conf`） |
 | qBittorrent | `:8082` | `svc up qbittorrent`，首次密码看日志 |
 | Syncthing | `:8384` | `svc up syncthing`，目录 `/var/lib/syncthing` |
 | Typecho | `:8083` | `svc up typecho`，首次打开是安装向导，选 SQLite |
