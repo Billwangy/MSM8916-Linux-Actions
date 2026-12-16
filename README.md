@@ -187,7 +187,11 @@ dpanel up             # 容器面板 :8807，需要 Docker 先开着
   确认并清掉（IPv4、IPv6 各一套）。
 - **CasaOS 会动系统**：装 udevil / devmon（自动挂 U 盘，与自带的 `automount` 不冲突）、
   samba / cifs-utils / mergerfs，并写 `docker.service.d/override.conf`（`DOCKER_MIN_API_VERSION=1.24`）后重启 Docker。
-- **CasaOS 的 rclone 只为云盘挂载**：不用就 `systemctl disable --now rclone`，少一个常驻进程。
+- **CasaOS 的 rclone 只为云盘挂载**：不用就 `systemctl disable --now rclone`，少一个常驻进程（代价：云盘挂载不可用，启动时 `log.log` 记一条 `rclone.sock` 找不到）。
+- **给 CasaOS 限内存**：6 个 Go 服务加 systemd drop-in（`/etc/systemd/system/casaos-*.service.d/mem.conf`）：`Environment=GOMEMLIMIT=<12–32MiB>` + `GOGC=50`，实测匿名内存合计 97MB → 76MB（app-management 32MiB、local-storage 20MiB、message-bus 14MiB、casaos 14MiB、user-service/gateway 12MiB）。
+- **zram 加大**：`/etc/systemd/zram-generator.conf` 的 `zram-size` 从 `min(ram / 2, 1024)` 改成 `min(ram / 4 * 3, 1024)`，232MB → 348MB 可压缩 swap，只有用到才占内存。
+- **应用商店源**：默认配置带 `casaos.app/store/main.zip` 和 `github.com/bigbeartechworld/.../master.zip` 两个源；后者走 GitHub，国内不通会不停报 404 / `lstat`，删掉该行只留 `casaos.app` 即可（182 个应用）。
+- **日志里的正常噪音**：`smartctl` 对 eMMC / USB 硬盘盒返回 1（"failed to enable S.M.A.R.T"）、`nvidia-smi not found`、网页终端用 CasaOS 面板账号登录报 `connect ssh error`（终端要填系统账号 `root` / `12345678`）——都不影响使用。
 - 磁盘 3.3G 的机器上先清掉安装临时目录（`/var/tmp/casaos-installer` 约 320MB），否则剩余空间会掉到 700MB 以下。
 - 464MB 内存一次只跑一个面板；1Panel 与 CasaOS 不要同时开。
 
