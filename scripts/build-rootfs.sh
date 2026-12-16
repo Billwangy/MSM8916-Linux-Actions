@@ -417,6 +417,29 @@ else
     aria_src=$(dirname "$(find "$svc_tmp/ariang" -maxdepth 2 -name index.html | head -1)")
 fi
 sudo cp -a "$aria_src/." "$OUT/opt/ariang/"
+# 让 AriaNg 首次打开就自动连上本机 aria2：默认 RPC 是 127.0.0.1:6800（连的是
+# 浏览器本机）且不带密钥，不设置会在页面里报 RPC 连接失败。这里往 index.html
+# 注入一小段脚本：没有 hash 时自动走 AriaNg 官方的 #!/settings/rpc/set 路由，
+# 把 RPC 设为 <当前主机>:6800/jsonrpc、密钥 base64(msm8916-aria2)（与 aria2.conf 一致）。
+[ -f "$OUT/opt/ariang/index.html" ] || { echo "::error::AriaNg index.html 缺失"; exit 1; }
+sudo python3 - "$OUT/opt/ariang/index.html" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+marker = "ariaNgAutoRpc"
+if marker not in s:
+    js = ('<script id="ariaNgAutoRpc">(function(){try{var h=location.hash||"";'
+          'if(!h||h==="#"||h==="#!"){var sec=btoa("msm8916-aria2");'
+          'var proto=location.protocol==="https:"?"https":"http";'
+          'location.replace(location.pathname+"#!/settings/rpc/set/"+proto+"/"'
+          '+location.hostname+"/6800/jsonrpc/"+encodeURIComponent(sec));}}catch(e){}})();</script>')
+    i = s.find("</head>")
+    assert i >= 0, "no </head>"
+    open(p, "w", encoding="utf-8").write(s[:i] + js + "\n" + s[i:])
+    print("AriaNg: 已注入自动 RPC 配置")
+else:
+    print("AriaNg: 已有自动 RPC 配置")
+PY
 # metacubexd 静态页 —— 必须放在 mihomo 的「家目录」里。
 # mihomo 校验 external-ui 必须是 -d 目录的子路径（或 SAFE_PATHS），
 # 放 /opt 会被 "path is not subpath of home directory" 直接拒掉（#17 实测）。
