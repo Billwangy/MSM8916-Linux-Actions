@@ -110,13 +110,13 @@ ssh root@192.168.100.1
 | SimAdmin | `:3000` | `svc up simadmin`，SIM / 短信 / DDNS |
 | fn-knock | `:7991` | `svc up fn-knock`，安全网关 |
 | Samba | `\\<设备IP>\share` | `svc up samba`，`user` 账号，共享 `/srv/files` |
-| dufs | `:5050` | `svc up dufs`，`admin`，支持 WebDAV |
+| dufs | `:5050` | `svc up dufs`，`root`，支持 WebDAV |
 | FileBrowser | `:8081` | `svc up filebrowser`，`admin`，首次密码看日志 |
-| AriaNg + aria2 | `:6801`（RPC `:6800`） | `svc up aria2`；打开 6801 会自动连本机 RPC，不用手填（密钥 `msm8916-aria2`，在 `/etc/aria2/aria2.conf`） |
+| AriaNg + aria2 | `:6801`（RPC `:6800`） | `svc up aria2`；打开 6801 会自动连本机 RPC，不用手填（密钥即 root 密码，在 `/etc/aria2/aria2.conf`） |
 | qBittorrent | `:8082` | `svc up qbittorrent`，首次密码看日志 |
 | Syncthing | `:8384` | `svc up syncthing`，目录 `/var/lib/syncthing` |
 | Typecho | `:8083` | `svc up typecho`，首次打开是安装向导，选 SQLite |
-| mihomo | `:9090/ui`（代理 `7890`） | `svc up mihomo`，secret 在 `/etc/mihomo/config.yaml` |
+| mihomo | `:9090/ui`（zashboard 面板，代理 `7890`） | `svc up mihomo`，secret 即 root 密码（在 `/etc/mihomo/config.yaml`） |
 | Cloudflare Tunnel | 无面板 | `svc up cloudflared`，token 在 `/etc/cloudflared/tunnel.env` |
 | frpc | 无面板 | `svc up frpc`，配置 `/etc/frp/frpc.toml` |
 | Docker | `docker` / `docker compose` | **默认关闭**，`docker-mode on` 打开（会设为自启），日志单文件 10MB、最多 2 份 |

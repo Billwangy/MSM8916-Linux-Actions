@@ -26,7 +26,7 @@ aria2|aria2.service|6800|下载引擎（RPC）|http://<设备IP>:6801 （AriaNg 
 qbittorrent|qbittorrent.service|8082|BT 下载（WebUI）|http://<设备IP>:8082|/usr/bin/qbittorrent-nox|/var/lib/qbittorrent/qBittorrent|/srv/downloads;/var/lib/qbittorrent
 syncthing|syncthing@srv.service|8384|多端文件同步|http://<设备IP>:8384|/usr/bin/syncthing|/var/lib/syncthing/config.xml|/var/lib/syncthing
 filebrowser|filebrowser.service|8081|文件管理（中文）|http://<设备IP>:8081|/opt/filebrowser/filebrowser|/etc/filebrowser/config.yaml|/srv/files;/var/lib/filebrowser
-mihomo|mihomo.service|9090|代理内核（TUN）|http://<设备IP>:9090/ui （metacubexd 面板）|/opt/mihomo/mihomo|/etc/mihomo/config.yaml|/etc/mihomo/ui
+mihomo|mihomo.service|9090|代理内核（TUN）|http://<设备IP>:9090/ui （zashboard 面板）|/opt/mihomo/mihomo|/etc/mihomo/config.yaml|/etc/mihomo/ui
 simadmin|simadmin.service|3000|SIM/eSIM、短信、蜂窝（中文）|http://<设备IP>:3000|/opt/simadmin/simadmin|/opt/simadmin/config.json|/opt/simadmin
 fn-knock|fn-knock.service|7991|安全网关（反代/认证/WAF）|http://<设备IP>:7991|/opt/fn-knock/current|/opt/fn-knock/current/data|/opt/fn-knock
 cloudflared|cloudflared.service|-|Cloudflare 隧道（无面板）|cloudflared 日志里给公网域名|/opt/cloudflared/cloudflared|/etc/cloudflared/tunnel.env|-

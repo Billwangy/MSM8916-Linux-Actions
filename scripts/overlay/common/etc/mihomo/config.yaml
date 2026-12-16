@@ -3,7 +3,7 @@
 # 端口一律用 mihomo（clash 生态）的默认值，方便直接套现成的订阅/面板配置：
 #   7890  混合代理端口（HTTP + SOCKS5）
 #   9090  控制接口 + 面板（default 就是 9090；Cockpit 已让到 90，不再撞车）
-#   9090/ui  metacubexd 中文面板（mihomo 用 external-ui 自己托管）
+#   9090/ui  zashboard 面板（mihomo 用 external-ui 自己托管）
 #
 mixed-port: 7890
 allow-lan: true
@@ -16,7 +16,7 @@ ipv6: false
 # secret 一定要改。控制接口开在 0.0.0.0 是为了局域网能打开面板，
 # 只在本机用的话改成 127.0.0.1:9090 更安全。
 external-controller: 0.0.0.0:9090
-secret: msm8916-mihomo
+secret: "12345678"
 # 必须是 -d 目录（/etc/mihomo）的子路径，写绝对路径 /opt/... 会被拒绝。
 # 面板文件就在 /etc/mihomo/ui。
 external-ui: ui

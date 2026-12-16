@@ -358,7 +358,7 @@ fi
 # 想装回来的话：手动执行 scripts/install-cockpit-dockermanager.sh
 
 # ---- 3.9 一体化服务：官方静态二进制 ----
-# dufs / cloudflared / frpc / mihomo / FileBrowser / AriaNg / metacubexd
+# dufs / cloudflared / frpc / mihomo / FileBrowser / AriaNg / Zashboard
 # 这些都不在 Debian 源里，官方只发 Release 资产。版本号全部写死 —— 用 latest
 # 会让「同一个 commit 编出不同镜像」，出问题没法复现。
 log "安装一体化服务的官方二进制"
@@ -376,7 +376,7 @@ fetch "$GB/fatedier/frp/releases/download/v0.72.0/frp_0.72.0_linux_arm64.tar.gz"
 fetch "$GB/MetaCubeX/mihomo/releases/download/v1.19.34/mihomo-linux-arm64-v1.19.34.gz" "$svc_tmp/mihomo.gz"
 fetch "$GB/gtsteffaniak/filebrowser/releases/download/v2.1.0-stable/linux-arm64-filebrowser" "$svc_tmp/filebrowser"
 fetch "$GB/mayswind/AriaNg/releases/download/1.3.15/AriaNg-1.3.15.zip" "$svc_tmp/ariang.zip"
-fetch "$GB/MetaCubeX/metacubexd/releases/download/v1.278.1/compressed-dist.tgz" "$svc_tmp/metacubexd.tgz"
+fetch "$GB/Zephyruso/zashboard/releases/download/v3.30.0/dist-no-fonts.zip" "$svc_tmp/zashboard.zip"
 fetch "$GB/typecho/typecho/releases/download/v1.3.0/typecho.zip" "$svc_tmp/typecho.zip"
 
 # 上游 tar 包的内层目录名不稳定：dufs 是 `tar -czf x.tar.gz *`（二进制直接在根），
@@ -420,7 +420,7 @@ sudo cp -a "$aria_src/." "$OUT/opt/ariang/"
 # 让 AriaNg 首次打开就自动连上本机 aria2：默认 RPC 是 127.0.0.1:6800（连的是
 # 浏览器本机）且不带密钥，不设置会在页面里报 RPC 连接失败。这里往 index.html
 # 注入一小段脚本：没有 hash 时自动走 AriaNg 官方的 #!/settings/rpc/set 路由，
-# 把 RPC 设为 <当前主机>:6800/jsonrpc、密钥 base64(msm8916-aria2)（与 aria2.conf 一致）。
+# 把 RPC 设为 <当前主机>:6800/jsonrpc、密钥 base64(与 aria2.conf 的 rpc-secret 一致)。
 [ -f "$OUT/opt/ariang/index.html" ] || { echo "::error::AriaNg index.html 缺失"; exit 1; }
 sudo python3 - "$OUT/opt/ariang/index.html" <<'PY'
 import sys
@@ -429,7 +429,7 @@ s = open(p, encoding="utf-8").read()
 marker = "ariaNgAutoRpc"
 if marker not in s:
     js = ('<script id="ariaNgAutoRpc">(function(){try{var h=location.hash||"";'
-          'if(!h||h==="#"||h==="#!"){var sec=btoa("msm8916-aria2");'
+          'if(!h||h==="#"||h==="#!"){var sec=btoa(atob("MTIzNDU2Nzg="));'
           'var proto=location.protocol==="https:"?"https":"http";'
           'location.replace(location.pathname+"#!/settings/rpc/set/"+proto+"/"'
           '+location.hostname+"/6800/jsonrpc/"+encodeURIComponent(sec));}}catch(e){}})();</script>')
@@ -440,19 +440,21 @@ if marker not in s:
 else:
     print("AriaNg: 已有自动 RPC 配置")
 PY
-# metacubexd 静态页 —— 必须放在 mihomo 的「家目录」里。
+# Zashboard（dist-no-fonts，约 2.8MB）静态页 —— 必须放在 mihomo 的「家目录」里。
 # mihomo 校验 external-ui 必须是 -d 目录的子路径（或 SAFE_PATHS），
 # 放 /opt 会被 "path is not subpath of home directory" 直接拒掉（#17 实测）。
 # 服务用 `-d /etc/mihomo`，所以面板放 /etc/mihomo/ui，配置里写 external-ui: ui。
+# 上游 zip 内层目录是 dist/，index.html 要直接落在 ui/ 下。
+sudo rm -rf "$OUT/etc/mihomo/ui"
 sudo mkdir -p "$OUT/etc/mihomo/ui"
-mkdir -p "$svc_tmp/mcxd"
-tar xzf "$svc_tmp/metacubexd.tgz" -C "$svc_tmp/mcxd"
-if [ -d "$svc_tmp/mcxd/dist" ]; then
-    sudo cp -a "$svc_tmp/mcxd/dist/." "$OUT/etc/mihomo/ui/"
+mkdir -p "$svc_tmp/zashboard"
+unzip -q -o "$svc_tmp/zashboard.zip" -d "$svc_tmp/zashboard"
+if [ -d "$svc_tmp/zashboard/dist" ]; then
+    sudo cp -a "$svc_tmp/zashboard/dist/." "$OUT/etc/mihomo/ui/"
 else
-    sudo cp -a "$svc_tmp/mcxd/." "$OUT/etc/mihomo/ui/"
+    sudo cp -a "$svc_tmp/zashboard/." "$OUT/etc/mihomo/ui/"
 fi
-[ -f "$OUT/etc/mihomo/ui/index.html" ] || { echo "::error::metacubexd 静态页缺少 index.html"; exit 1; }
+[ -f "$OUT/etc/mihomo/ui/index.html" ] || { echo "::error::Zashboard 静态页缺少 index.html"; exit 1; }
 # Typecho 程序文件
 sudo mkdir -p "$OUT/srv/typecho"
 mkdir -p "$svc_tmp/typecho"
@@ -479,7 +481,7 @@ for b in opt/dufs/dufs opt/cloudflared/cloudflared opt/frp/frpc opt/mihomo/mihom
 done
 [ -f "$OUT/opt/ariang/index.html" ] || { echo "::error::AriaNg 静态页缺失"; exit 1; }
 [ -f "$OUT/srv/typecho/index.php" ] || { echo "::error::Typecho 程序缺失"; exit 1; }
-echo "  ✓ dufs / cloudflared / frp / mihomo / filebrowser / AriaNg / metacubexd / typecho"
+echo "  ✓ dufs / cloudflared / frp / mihomo / filebrowser / AriaNg / Zashboard / typecho"
 
 # ---- 3.10 SimAdmin（SIM/eSIM、蜂窝、短信、DDNS 面板）----
 # 官方 aarch64 静态构建（musl，GPL-3.0），装到 /opt/simadmin，默认不自启。
@@ -806,7 +808,7 @@ for s in typecho ariang; do
 done
 nginx -t 2>&1 | grep -q "syntax is ok" || { echo "::error::nginx 配置有误"; nginx -t; exit 1; }
 # nginx 常开：AriaNg(6801) 和 Typecho(8083) 都要它，它本身只占约 8MB。
-# metacubexd 不再走 nginx —— mihomo 的 external-ui 直接托管，挂在 9090/ui。
+# Zashboard 不再走 nginx —— mihomo 的 external-ui 直接托管，挂在 9090/ui。
 systemctl enable nginx.service >/dev/null 2>&1 || true
 
 # plocate：全盘文件名索引，给 Cockpit「文件搜索」页用。

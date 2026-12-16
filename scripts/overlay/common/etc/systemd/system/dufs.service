@@ -14,7 +14,7 @@ After=network.target
 
 [Service]
 Type=simple
-ExecStart=/opt/dufs/dufs /srv/files --bind 0.0.0.0 --port 5050 --auth admin:12345678@/:rw --enable-cors --allow-upload --allow-delete --allow-search
+ExecStart=/opt/dufs/dufs /srv/files --bind 0.0.0.0 --port 5050 --auth root:12345678@/:rw --enable-cors --allow-upload --allow-delete --allow-search
 Restart=on-failure
 RestartSec=3
 
