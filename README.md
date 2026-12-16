@@ -167,6 +167,30 @@ dpanel up             # 容器面板 :8807，需要 Docker 先开着
 一起关，是因为 socket 激活会让"已停止"的 docker 在有人访问 `/var/run/docker.sock`
 时自己复活 —— dockerd 本来就会监听那个 socket，关掉激活不影响任何用法。
 
+### 第三方面板：1Panel 与 CasaOS（未预装）
+
+两者都要先 `docker-mode on`。464MB 上实测对比如下（内存含系统基线，`available` 越大越宽裕）：
+
+| 项 | 1Panel v2.5.1 | CasaOS v0.4.15 |
+| --- | --- | --- |
+| 定位 | 服务器运维：防火墙、文件、终端、计划任务、应用商店 | 家庭 NAS：Docker 应用商店 + 文件 / 相册 / 影视 / 云盘 |
+| 入口 | 安装时指定端口（如 `:9999`） | `http://<设备IP>`（80） |
+| 常驻进程 | 2 个（core + agent），约 90–125MB | 7 个（app-management 52M、casaos 30M、local-storage 30M、message-bus 24M、user-service 22M、gateway 17M、rclone 47M）≈ 190MB，另加 Docker 栈约 40MB |
+| 整体内存 | used 179MB / available 285MB / swap 25MB（只开 Docker 时 149 / 315） | 带 rclone：used 252MB / available 212MB / swap 46MB；停 rclone：241 / 223 |
+| 磁盘 | `/opt/1panel` 264MB，另带一整套 Docker | 约 400MB（`/var/lib/casaos` 45MB、`/DATA` 空目录） |
+| 卸载 | `1pctl uninstall`（会问是否删数据） | `casaos-uninstall` |
+
+需要注意：
+
+- **1Panel 的防火墙是独立规则**：在 1Panel 里开过防火墙的，卸载后 `1PANEL_*` 链仍留在内核，
+  只放行 22 / 80 / 443 / 9999，其余入站一律 DROP。卸载后要 `nft list ruleset | grep 1PANEL`
+  确认并清掉（IPv4、IPv6 各一套）。
+- **CasaOS 会动系统**：装 udevil / devmon（自动挂 U 盘，与自带的 `automount` 不冲突）、
+  samba / cifs-utils / mergerfs，并写 `docker.service.d/override.conf`（`DOCKER_MIN_API_VERSION=1.24`）后重启 Docker。
+- **CasaOS 的 rclone 只为云盘挂载**：不用就 `systemctl disable --now rclone`，少一个常驻进程。
+- 磁盘 3.3G 的机器上先清掉安装临时目录（`/var/tmp/casaos-installer` 约 320MB），否则剩余空间会掉到 700MB 以下。
+- 464MB 内存一次只跑一个面板；1Panel 与 CasaOS 不要同时开。
+
 ## USB 主机模式
 
 这些棒子只有一个 USB 口，主机模式和设备模式互斥，默认设备模式。
@@ -315,7 +339,7 @@ dts + 补丁 + 构建脚本」的哈希做 `actions/cache`，输入没变就**�
 - **中继只能同信道**：一块网卡同一时刻只在一个信道，上游换信道时热点得跟着搬（客户端掉一次线）
 - **4G 用不了**：本机 aboot 屏蔽了 modem；换未屏蔽机型 + 自备基带固件，步骤见「4G / 插卡」
 - **USB 取电**：拔掉即断电，无电池，不能被 WOL 唤醒
-- **内存 464MB**：qBittorrent、FileBrowser、mihomo 别长期同时开
+- **内存 464MB**：qBittorrent、FileBrowser、mihomo 别长期同时开；第三方面板（1Panel 约 100MB / CasaOS 约 190MB）一次只开一个
 
 ## 许可证
 
