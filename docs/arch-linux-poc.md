@@ -71,7 +71,7 @@
 | 环节 | 现状（Debian/Ubuntu） | Arch 支线做法 | 状态 |
 | --- | --- | --- | --- |
 | bootstrap | `mmdebstrap` + 包名预检 | 下载 ALARM tarball 解包到 `$OUT`；`pacman-key --init/--populate archlinuxarm` | 已实现 |
-| 包源 | 写 Debian/Ubuntu sources.list + keyring | 改 `/etc/pacman.d/mirrorlist` 指向 tuna ALARM 镜像；删 `var/cache/pacman/pkg` | 已实现 |
+| 包源 | 写 Debian/Ubuntu sources.list + keyring | `/etc/pacman.d/mirrorlist` 多源：官方 `mirror.archlinuxarm.org` 第一 + tuna/ustc/bfsu 兜底；tarball 走 `os.archlinuxarm.org`；chroot 内写公共 DNS（ALARM 的 `/etc/resolv.conf` 是软链，删掉后写真实文件）；删 `var/cache/pacman/pkg` | 已实现 |
 | 裁剪 | dpkg `path-exclude` + 事后删 man/doc | pacman.conf 加 `NoExtract`（man/doc/info）+ 删除自带内核/固件/启动文件 | 已实现 |
 | 内核 | 直接覆盖模块/启动文件 | 移除 tarball 的 `linux-aarch64`、`linux-firmware-*`、`/boot/*`、`/usr/lib/modules/*` 后再铺本项目内核与 WCNSS 固件 | 已实现 |
 | initramfs | `update-initramfs -c -k <KREL>` | 写最小 `/etc/mkinitcpio.conf`（base/udev/modconf/block/filesystems/fsck，gzip），`mkinitcpio -k <KREL> -g /boot/initrd.img-<KREL>` | 已实现 |

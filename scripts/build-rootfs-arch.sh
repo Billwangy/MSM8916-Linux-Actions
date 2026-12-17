@@ -11,7 +11,8 @@
 #   BOARD / DTB       来自 config/devices.conf（PoC 只验证 jz02v10）
 #   KERNEL_DIR        内核产物目录（build-kernel.sh 的输出）
 #   OUT               rootfs 输出目录，默认 ./out/rootfs
-#   MIRROR            ALARM 镜像根，默认 tuna
+#   MIRROR            ALARM 镜像根，默认官方 mirror.archlinuxarm.org（tarball 走 os.archlinuxarm.org）
+#                     GitHub runner 访问 tuna 经常被 RST，所以官方优先、国内镜像只写进 mirrorlist 兜底
 #   WITH_INITRAMFS    是否生成 initramfs，默认 true
 #
 # 设计说明与包映射见 docs/arch-linux-poc.md。
@@ -25,7 +26,7 @@ DTB="${DTB:?需要 DTB}"
 KERNEL_DIR="${KERNEL_DIR:?需要 KERNEL_DIR}"
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="${OUT:-$PWD/out/rootfs}"
-MIRROR="${MIRROR:-https://mirrors.tuna.tsinghua.edu.cn/archlinuxarm}"
+MIRROR="${MIRROR:-http://mirror.archlinuxarm.org}"
 MIRROR="${MIRROR%/}"
 WITH_INITRAMFS="${WITH_INITRAMFS:-true}"
 WITH_FN_KNOCK="${WITH_FN_KNOCK:-true}"
@@ -57,11 +58,13 @@ cleanup() {
 # ---- 1. 下载并解包 ALARM 通用 rootfs ----
 log "下载 Arch Linux ARM aarch64 rootfs"
 TARBALL=/tmp/arch-rootfs.tar.gz
+# tarball 只在 os.archlinuxarm.org 上（mirror.archlinuxarm.org 没有 /os/）；
+# GitHub runner 访问 tuna 经常 RST，所以官方源优先，tuna 只做兜底
 if ! curl -fL --retry 3 --retry-delay 3 -m 900 -o "$TARBALL" \
-      "$MIRROR/os/ArchLinuxARM-aarch64-latest.tar.gz"; then
-  echo "  $MIRROR 下载失败，退回官方源 os.archlinuxarm.org"
+      "http://os.archlinuxarm.org/os/ArchLinuxARM-aarch64-latest.tar.gz"; then
+  echo "  os.archlinuxarm.org 下载失败，退回 MIRROR=$MIRROR"
   curl -fL --retry 3 --retry-delay 3 -m 900 -o "$TARBALL" \
-    "http://os.archlinuxarm.org/os/ArchLinuxARM-aarch64-latest.tar.gz"
+    "$MIRROR/os/ArchLinuxARM-aarch64-latest.tar.gz"
 fi
 echo "  $(du -h "$TARBALL" | cut -f1)  $(sha256sum "$TARBALL" | cut -c1-16)…"
 
@@ -78,13 +81,30 @@ sudo mount --bind /dev/pts "$OUT/dev/pts"
 sudo mount -t proc proc "$OUT/proc"
 sudo mount -t sysfs sys "$OUT/sys"
 
-# chroot 里 pacman 要能解析域名
-sudo cp -L /etc/resolv.conf "$OUT/etc/resolv.conf" 2>/dev/null || true
+# chroot 里 pacman 要能解析域名。
+# 坑：ALARM 的 /etc/resolv.conf 是指向 /run/systemd/resolve/stub-resolv.conf 的软链，
+# 直接 cp 会写穿到 /run 里（且 $OUT/run 空），chroot 里看到的仍是坏软链 → 全部域名解析失败；
+# 所以先删软链写真实文件。宿主机若用 127.0.0.53 stub（systemd-resolved），chroot 内无效，要滤掉。
+# 直接写公共 DNS（1.1.1.1 构建机快，223.5.5.5 设备上国内兜底），不带宿主 nameserver：
+# 构建机多半是内网 DNS，写进镜像设备上会先等它超时才切到下一个
+sudo rm -f "$OUT/etc/resolv.conf"
+printf 'nameserver 1.1.1.1\nnameserver 223.5.5.5\nnameserver 8.8.8.8\n' | \
+  sudo tee "$OUT/etc/resolv.conf" >/dev/null
+sudo chroot "$OUT" getent hosts os.archlinuxarm.org >/dev/null 2>&1 || \
+  echo "::warning::chroot 内 DNS 解析仍失败（检查 $OUT/etc/resolv.conf）"
 
 # ---- 2. 源与 pacman 配置 ----
 log "配置 ALARM 镜像源与 pacman"
 sudo mkdir -p "$OUT/etc/pacman.d"
-printf 'Server = %s/$arch/$repo\n' "$MIRROR" | sudo tee "$OUT/etc/pacman.d/mirrorlist" >/dev/null
+# 多源：MIRROR 第一（构建时官方源最快），国内镜像写进 mirrorlist 给设备上 pacman 兜底/加速
+{
+  printf 'Server = %s/$arch/$repo\n' "$MIRROR"
+  for m in https://mirrors.tuna.tsinghua.edu.cn/archlinuxarm \
+           https://mirrors.ustc.edu.cn/archlinuxarm \
+           https://mirrors.bfsu.edu.cn/archlinuxarm; do
+    [ "$m" = "$MIRROR" ] || printf 'Server = %s/$arch/$repo\n' "$m"
+  done
+} | sudo tee "$OUT/etc/pacman.d/mirrorlist" >/dev/null
 sudo python3 - "$OUT/etc/pacman.conf" <<'PY'
 import sys
 p = sys.argv[1]
