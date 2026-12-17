@@ -1,0 +1,55 @@
+#!/bin/sh
+# cf-tunnel —— Cloudflare Tunnel（cloudflared）配置助手
+#
+# 用法：
+#   cf-tunnel set-token <TUNNEL_TOKEN>   写入 token，启动并设为开机自启
+#   cf-tunnel status                     看运行状态与最近日志
+#   cf-tunnel logs                       跟踪实时日志（Ctrl+C 退出）
+#   cf-tunnel off                        停止并取消自启
+#
+# token 从 Cloudflare Zero Trust 面板拿：
+#   https://one.dash.cloudflare.com → Networks → Tunnels → Create a tunnel
+#   → Cloudflared → 复制 connector token（很长的一串）
+# 公网域名（Public Hostname）也在 Zero Trust 面板的隧道详情里加，
+# 例如 sb.你的域名 → http://192.168.10.46:80
+set -eu
+
+ENVF=/etc/cloudflared/tunnel.env
+UNIT=cloudflared.service
+
+usage() {
+    sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'
+}
+
+case "${1:-}" in
+  set-token)
+    TOKEN="${2:-}"
+    if [ -z "$TOKEN" ]; then
+        echo "用法: cf-tunnel set-token <TUNNEL_TOKEN>" >&2
+        exit 1
+    fi
+    mkdir -p /etc/cloudflared
+    chmod 700 /etc/cloudflared
+    umask 077
+    printf 'TUNNEL_TOKEN=%s\n' "$TOKEN" > "$ENVF"
+    chmod 600 "$ENVF"
+    echo "已写入 $ENVF（权限 600）"
+    systemctl enable "$UNIT" >/dev/null 2>&1 || true
+    systemctl restart "$UNIT"
+    sleep 4
+    systemctl --no-pager --lines=8 status "$UNIT" | head -16 || true
+    ;;
+  status)
+    systemctl --no-pager --lines=12 status "$UNIT" || true
+    ;;
+  logs)
+    journalctl -u "$UNIT" -f -n 30 --no-pager
+    ;;
+  off)
+    systemctl disable --now "$UNIT" || true
+    echo "cloudflared 已停止并取消开机自启（token 仍保留在 $ENVF）"
+    ;;
+  *)
+    usage
+    ;;
+esac

@@ -117,6 +117,11 @@ PKGS="$PKGS,vim-tiny,tmux,file,tree,zip,ncdu,zstd"
 # 外接存储：本机内核只编了 ext4/vfat/f2fs，没有 exfat、ntfs3 模块，
 # 所以 exfat 与 NTFS 必须装用户态驱动；plocate 给「文件搜索」页做全盘索引。
 PKGS="$PKGS,exfat-fuse,ntfs-3g,plocate"
+# 系统监控 Web 面板。python3-jinja2 必须显式带：Ubuntu 的 glances 只把它放在
+# Recommends，而 mmdebstrap 不装 recommends，缺了它 `glances -w` 启动即报
+# "jinja2 must be installed to use Jinja2Templates" 并退出。
+# （Web UI 的静态文件也不在 deb 里，见下面 3.9 之后的补齐步骤）
+PKGS="$PKGS,glances,python3-jinja2"
 
 # Docker 的包在两个发行版里切法不同，写进同一个 PKGS 必有一个装不上：
 #   Debian 13    docker.io + docker-cli + docker-compose（三个包分开）
@@ -162,6 +167,7 @@ for f in \
   scripts/overlay/common/usr/local/sbin/resize-rootfs \
   scripts/overlay/common/usr/local/sbin/automount \
   scripts/overlay/common/usr/local/bin/svc \
+  scripts/overlay/common/usr/local/bin/cf-tunnel \
   scripts/overlay/common/usr/local/bin/fsearch \
   scripts/overlay/common/usr/local/bin/wifi-relay \
   scripts/overlay/common/usr/local/sbin/wifi-relay-guard \
@@ -482,6 +488,27 @@ done
 [ -f "$OUT/opt/ariang/index.html" ] || { echo "::error::AriaNg 静态页缺失"; exit 1; }
 [ -f "$OUT/srv/typecho/index.php" ] || { echo "::error::Typecho 程序缺失"; exit 1; }
 echo "  ✓ dufs / cloudflared / frp / mihomo / filebrowser / AriaNg / Zashboard / typecho"
+
+# ---- 3.9b Glances Web UI 静态文件 ----
+# Debian 系为了 DFSG 把编译好的 Vue 前端（glances/outputs/static/public）从 deb 包里
+# 剔掉了，只剩源码；`glances -w` 启动会报 "Directory .../static/public does not exist"。
+# 这里按 rootfs 里实际装的版本，从 PyPI 拉同版本 sdist 把 public/ 补回包目录。
+# 版本不写死：Debian 13 是 4.3.1，Ubuntu 26.04 是 4.3.3，以后升级自动跟着走。
+log "给 Glances 补 Web UI 静态文件"
+GL_VER=$(dpkg-query --admindir="$OUT/var/lib/dpkg" -W -f='${Version}' glances | cut -d+ -f1)
+GL_URL=$(curl -fsSL --retry 3 -m 60 "https://pypi.org/pypi/glances/$GL_VER/json" |
+    jq -r '.urls[] | select(.packagetype=="sdist") | .url' | head -1)
+[ -n "$GL_URL" ] || { echo "::error::PyPI 上找不到 glances $GL_VER 的源码包"; exit 1; }
+fetch "$GL_URL" "$svc_tmp/glances-src.tgz"
+rm -rf "$svc_tmp/glances-src"; mkdir -p "$svc_tmp/glances-src"
+tar xzf "$svc_tmp/glances-src.tgz" -C "$svc_tmp/glances-src"
+GL_PUB=$(find "$svc_tmp/glances-src" -type d -path "*/glances/outputs/static/public" | head -1)
+[ -n "$GL_PUB" ] || { echo "::error::glances $GL_VER 源码包里没有 static/public"; exit 1; }
+sudo mkdir -p "$OUT/usr/lib/python3/dist-packages/glances/outputs/static"
+sudo cp -a "$GL_PUB" "$OUT/usr/lib/python3/dist-packages/glances/outputs/static/public"
+[ -f "$OUT/usr/lib/python3/dist-packages/glances/outputs/static/public/glances.js" ] || {
+    echo "::error::Glances Web UI 静态文件没铺进去"; exit 1; }
+echo "  ✓ Glances $GL_VER Web UI 已补齐"
 
 # ---- 3.10 SimAdmin（SIM/eSIM、蜂窝、短信、DDNS 面板）----
 # 官方 aarch64 静态构建（musl，GPL-3.0），装到 /opt/simadmin，默认不自启。
@@ -824,6 +851,9 @@ for u in /etc/systemd/system/php*-fpm.service /lib/systemd/system/php*-fpm.servi
 done
 # Samba / Syncthing 一律不允许开机自启（内存就那么点，按需开）
 systemctl disable smbd.service nmbd.service samba-ad-dc.service >/dev/null 2>&1 || true
+# Glances 也一样：apt 装完默认 enabled，464MB 内存不能让它开机常驻，
+# 要开时 `svc up glances`（会同时 enable）。
+systemctl disable glances.service >/dev/null 2>&1 || true
 
 # Samba 账号：Samba 有自己的密码库，系统账号有了还得写一份 smbpasswd，
 # 否则 Windows 连上来一直提示密码错。这里用系统里的 user（12345678）。
