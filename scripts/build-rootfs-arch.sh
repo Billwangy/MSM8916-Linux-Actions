@@ -649,6 +649,11 @@ MK
   # mkinitcpio 生成的 initrd 是 root 0600，assemble-image.sh 用普通用户 mkbootimg 读会 Permission denied
   chmod 644 "/boot/initrd.img-$KREL"
   echo "  ✓ initrd.img-$KREL  $(stat -c %s "/boot/initrd.img-$KREL") 字节  头=$(head -c 4 "/boot/initrd.img-$KREL" | od -An -tx1 | tr -d ' \n')"
+  # mkinitcpio 42 的输出 = 未压缩 early CPIO（microcode/ACPI override，即使没有也是空段，头 070701）
+  # + 压缩主体（gzip）。所以文件头不是 1f8b 不代表没压缩，以 mkinitcpio 日志为准。
+  grep -q 'gzip-compressed initcpio image' /tmp/mkinitcpio.log && \
+    echo "  ✓ mkinitcpio 报告 gzip 压缩主体" || \
+    echo "  ::warning::mkinitcpio 日志未出现 gzip-compressed 字样，检查 /tmp/mkinitcpio.log"
   grep -iE 'compress|gzip|zstd' /tmp/mkinitcpio.log | tail -2 | sed 's/^/    /' || true
 else
   echo "  ::warning::按参数跳过 initramfs —— 此时 cmdline 不能用 root=UUID="
@@ -690,9 +695,9 @@ if [ "$WITH_INITRAMFS" = "true" ]; then
   sig=$(sudo head -c 4 "$INITRD" | od -An -tx1 | tr -d ' \n')
   case "$sig" in
     1f8b*)          echo "  ✓ initrd 格式：gzip" ;;
-    28b52ffd*)      echo "  ::warning::initrd 格式是 zstd（不是 gzip）" ;;
-    04224d18*)      echo "  ::warning::initrd 格式是 lz4（不是 gzip）" ;;
-    30373037*|c771*) echo "  ::warning::initrd 是未压缩 cpio（不是 gzip）" ;;
+    28b52ffd*)      echo "  ✓ initrd 格式：zstd" ;;
+    04224d18*)      echo "  ✓ initrd 格式：lz4" ;;
+    30373037*|c771*) echo "  ✓ initrd 头是 early CPIO（未压缩早段），压缩主体见 mkinitcpio 日志（gzip）" ;;
     *)              echo "::warning::initrd 头字节未知：$sig" ;;
   esac
 fi

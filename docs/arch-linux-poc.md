@@ -74,7 +74,7 @@
 | 包源 | 写 Debian/Ubuntu sources.list + keyring | `/etc/pacman.d/mirrorlist` 多源：官方 `mirror.archlinuxarm.org` 第一 + tuna/ustc/bfsu 兜底；tarball 走 `os.archlinuxarm.org`；chroot 内写公共 DNS（ALARM 的 `/etc/resolv.conf` 是软链，删掉后写真实文件）；删 `var/cache/pacman/pkg` | 已实现 |
 | 裁剪 | dpkg `path-exclude` + 事后删 man/doc | pacman.conf 加 `NoExtract`（man/doc/info）+ 删除自带内核/固件/启动文件 | 已实现 |
 | 内核 | 直接覆盖模块/启动文件 | 移除 tarball 的 `linux-aarch64`、`linux-firmware-*`、`/boot/*`、`/usr/lib/modules/*` 后再铺本项目内核与 WCNSS 固件 | 已实现 |
-| initramfs | `update-initramfs -c -k <KREL>` | 写最小 `/etc/mkinitcpio.conf`（base/udev/modconf/block/filesystems/fsck，gzip），`mkinitcpio -k <KREL> -g /boot/initrd.img-<KREL>` | 已实现 |
+| initramfs | `update-initramfs -c -k <KREL>` | 写最小 `/etc/mkinitcpio.conf`（base/udev/modconf/block/filesystems/fsck），`mkinitcpio -k <KREL> -z gzip -g /boot/initrd.img-<KREL>`；产物是「未压缩 early CPIO 头 + gzip 主体」，头字节 070701 不代表没压缩；生成的 initrd 需 `chmod 644`（mkinitcpio 默认 0600，mkbootimg 用普通用户读） | 已实现 |
 | 账号 | `useradd -G sudo`，`/usr/sbin/nologin` | Arch 用 `wheel`；nologin 用 `/usr/bin/nologin`；`/etc/sudoers.d/user` 不变 | 已实现 |
 | SSH | `systemctl enable ssh` | `systemctl enable sshd.service` | 已实现 |
 | Nginx | Debian 包提供 `sites-available/sites-enabled`、`snippets/fastcgi-php.conf`，用户 `www-data` | arch overlay 自带 `/etc/nginx/nginx.conf`（`user http;` + include sites-enabled）与 `typecho.conf`（内联 fastcgi 参数）；`/srv/typecho` 属主 `http:http` | 已实现 |
@@ -117,6 +117,11 @@
 - 产出 `rootfs-msm8916-arch-rolling-jz02v10.img.zst` 与 `boot-msm8916-arch-rolling-jz02v10.img`；
 - 镜像内存在 `/boot/Image.gz`、`/boot/dtb/msm8916-thwc-jz02v10.dtb`、`/boot/initrd.img-<KREL>`、
   `/usr/bin/pacman`、`/etc/systemd/system/...` 等断言通过。
+
+验收状态（2026-12-17）：`Build_MSM8916_Arch #7`（run 50003001193）与 `#8`（run 50003580054，提交 `5b611d6`）成功。
+artifact `image-arch-rolling-jz02v10`（约 694MB，zip）：`rootfs-...img.zst` 642MB、`boot-...img` 22.2MB
+（kernel 8.26MB 含 dtb + ramdisk 13.9MB）、`INFO.txt`、sha256；rootfs 2.5GB；pacman 装 279 包。
+真机（fastboot flash 后启动）尚未验证。
 
 已知限制（PoC 阶段接受）：
 
