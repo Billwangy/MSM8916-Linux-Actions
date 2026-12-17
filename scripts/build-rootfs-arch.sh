@@ -641,12 +641,15 @@ MK
     done
   fi
   depmod -a "$KREL"
-  mkinitcpio -k "$KREL" -g "/boot/initrd.img-$KREL" >/tmp/mkinitcpio.log 2>&1 || {
+  # 上一轮踩到：COMPRESSION="gzip" 写在主配置里没生效，mkinitcpio 42 生成了未压缩 cpio
+  # （头 070701，13.9MB）。用 -z 显式覆盖压缩器，别依赖配置变量。
+  mkinitcpio -k "$KREL" -z gzip -g "/boot/initrd.img-$KREL" >/tmp/mkinitcpio.log 2>&1 || {
     echo "::error::mkinitcpio 失败"; tail -30 /tmp/mkinitcpio.log; exit 1; }
   test -f "/boot/initrd.img-$KREL" || { echo "::error::mkinitcpio 没产出 initrd"; exit 1; }
   # mkinitcpio 生成的 initrd 是 root 0600，assemble-image.sh 用普通用户 mkbootimg 读会 Permission denied
   chmod 644 "/boot/initrd.img-$KREL"
   echo "  ✓ initrd.img-$KREL  $(stat -c %s "/boot/initrd.img-$KREL") 字节  头=$(head -c 4 "/boot/initrd.img-$KREL" | od -An -tx1 | tr -d ' \n')"
+  grep -iE 'compress|gzip|zstd' /tmp/mkinitcpio.log | tail -2 | sed 's/^/    /' || true
 else
   echo "  ::warning::按参数跳过 initramfs —— 此时 cmdline 不能用 root=UUID="
 fi
