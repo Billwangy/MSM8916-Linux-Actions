@@ -30,7 +30,7 @@ mihomo|mihomo.service|9090|代理内核（TUN）|http://<设备IP>:9090/ui （za
 simadmin|simadmin.service|3000|SIM/eSIM、短信、蜂窝（中文）|http://<设备IP>:3000|/opt/simadmin/simadmin|/opt/simadmin/config.json|/opt/simadmin
 fn-knock|fn-knock.service|7991|安全网关（反代/认证/WAF）|http://<设备IP>:7991|/opt/fn-knock/current|/opt/fn-knock/current/data|/opt/fn-knock
 cloudflared|cloudflared.service|-|Cloudflare 隧道（Zero Trust 后台管）|https://one.dash.cloudflare.com → Networks → Tunnels|/opt/cloudflared/cloudflared|/etc/cloudflared/tunnel.env|/etc/cloudflared
-glances|glances.service|61208|系统监控（CPU/温度/内存，Web 面板）|http://<设备IP>:61208|/usr/bin/glances|/etc/systemd/system/glances.service.d/override.conf|/etc/glances
+glances|glances.service|61208|系统监控（CPU/温度/内存/IP，Web 面板）|http://<设备IP>:61208|/usr/bin/glances|/etc/systemd/system/glances.service.d/override.conf|/etc/glances
 frpc|frpc.service|-|内网穿透客户端（无面板）|看 frpc 日志|/opt/frp/frpc|/etc/frp/frpc.toml|-
 typecho|nginx.service|8083|PHP 博客（中文）|http://<设备IP>:8083|/usr/sbin/nginx;/usr/sbin/php-fpm*|/etc/nginx/sites-available/typecho.conf|/srv/typecho
 '
@@ -142,7 +142,7 @@ cmd_open() {
         simadmin)   echo "  首次打开设置管理员密码（无默认密码，8 位以上）";;
         mihomo)     echo "  面板首次打开：后端地址 http://$A:9090，密码在 /etc/mihomo/config.yaml 的 secret";;
         fn-knock)   echo "  首次打开设置管理密码";;
-        glances)    echo "  Web 面板免密码，2 秒刷新；温度在 Sensors 卡片，内存/CPU 在顶部";;
+        glances)    echo "  Web 面板免密码；IP 卡片=内网地址+公网 IP/归属地，Network 卡片=各网卡实时速率，Sensors=温度";;
         cloudflared) echo "  先在 Zero Trust 面板建隧道拿 token，再执行 cf-tunnel set-token '<token>'";;
     esac
 }

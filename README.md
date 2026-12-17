@@ -117,7 +117,7 @@ ssh root@192.168.100.1
 | Syncthing | `:8384` | `svc up syncthing`，目录 `/var/lib/syncthing` |
 | Typecho | `:8083` | `svc up typecho`，首次打开是安装向导，选 SQLite |
 | mihomo | `:9090/ui`（zashboard 面板，代理 `7890`） | `svc up mihomo`，secret 即 root 密码（在 `/etc/mihomo/config.yaml`） |
-| Glances | `:61208` | `svc up glances`，系统监控（CPU / 温度 / 内存，Web 面板免密） |
+| Glances | `:61208` | `svc up glances`，系统监控（CPU / 温度 / 内存 / 内网+公网 IP，Web 面板免密） |
 | Cloudflare Tunnel | 无面板（Zero Trust 网站后台管） | `cf-tunnel set-token '<token>'`，步骤见 `/etc/cloudflared/tunnel.env.example` |
 | frpc | 无面板 | `svc up frpc`，配置 `/etc/frp/frpc.toml` |
 | Docker | `docker` / `docker compose` | **默认关闭**，`docker-mode on` 打开（会设为自启），日志单文件 10MB、最多 2 份 |

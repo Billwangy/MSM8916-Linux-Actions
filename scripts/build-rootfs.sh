@@ -510,6 +510,21 @@ sudo cp -a "$GL_PUB" "$OUT/usr/lib/python3/dist-packages/glances/outputs/static/
     echo "::error::Glances Web UI 静态文件没铺进去"; exit 1; }
 echo "  ✓ Glances $GL_VER Web UI 已补齐"
 
+# ---- 3.9c Glances IP 插件依赖 netifaces2 ----
+# 发行版里的 python3-netifaces 0.11 没有 default_gateway()，而 Glances 4.3.3 的
+# ip 插件启动时会调它探测；没有就整条禁用（API 返回 {}，面板没有 IP 卡片）。
+# netifaces2 是继任包，只有 PyPI 的 abi3 wheel（cp37+，Debian 3.13 / Ubuntu 3.14 通用），
+# 解到 /usr/local/lib/pythonX.Y/dist-packages —— X.Y 按 rootfs 实际版本现查，别写死。
+log "安装 Glances ip 插件依赖 netifaces2"
+PYV=$(cd "$OUT/usr/lib" && ls -d python3.* 2>/dev/null | grep -E '^python3\.[0-9]+$' | sort -V | tail -1 | sed 's/^python//')
+[ -n "$PYV" ] || { echo "::error::找不到 rootfs 里的 Python 版本目录"; exit 1; }
+fetch "https://files.pythonhosted.org/packages/ba/cb/78613bbabe140763fa5ffb9e9098c35c74440b091a21025ad4acc8e6c2a4/netifaces2-0.0.22-cp37-abi3-manylinux_2_17_aarch64.manylinux2014_aarch64.whl" "$svc_tmp/netifaces2.whl"
+sudo mkdir -p "$OUT/usr/local/lib/python$PYV/dist-packages"
+sudo python3 -m zipfile -e "$svc_tmp/netifaces2.whl" "$OUT/usr/local/lib/python$PYV/dist-packages"
+[ -f "$OUT/usr/local/lib/python$PYV/dist-packages/netifaces/__init__.py" ] || {
+    echo "::error::netifaces2 解包失败"; exit 1; }
+echo "  ✓ netifaces2 0.0.22 → /usr/local/lib/python$PYV/dist-packages"
+
 # ---- 3.10 SimAdmin（SIM/eSIM、蜂窝、短信、DDNS 面板）----
 # 官方 aarch64 静态构建（musl，GPL-3.0），装到 /opt/simadmin，默认不自启。
 # 包内结构固定为 simadmin / meta.json / www/（上游安装脚本校验的就是这三个）。
@@ -854,6 +869,9 @@ systemctl disable smbd.service nmbd.service samba-ad-dc.service >/dev/null 2>&1 
 # Glances 也一样：apt 装完默认 enabled，464MB 内存不能让它开机常驻，
 # 要开时 `svc up glances`（会同时 enable）。
 systemctl disable glances.service >/dev/null 2>&1 || true
+# Glances 的 [ip] 默认 public_disabled=True（只显示内网地址，不查公网 IP）。
+# 打开后面板 IP 卡片才有 Pub + 归属地（ipv4.ipleak.net，每 300s 查一次）。
+sed -i '/^\[ip\]/,/^\[/{s/^public_disabled=True/public_disabled=False/}' /etc/glances/glances.conf
 
 # Samba 账号：Samba 有自己的密码库，系统账号有了还得写一份 smbpasswd，
 # 否则 Windows 连上来一直提示密码错。这里用系统里的 user（12345678）。
