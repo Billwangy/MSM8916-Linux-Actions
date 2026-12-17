@@ -629,11 +629,24 @@ FILES=()
 HOOKS=(base udev modconf block filesystems fsck)
 COMPRESSION="gzip"
 MK
+  # mkinitcpio.conf.d/ 的 drop-in 优先级高于主配置，里面若设了 COMPRESSION 会把 gzip 覆盖掉
+  # （上轮 initrd 头字节不是 1f8b 就是这个原因）。只注释 drop-in 里的 COMPRESSION，其他保留。
+  if [ -d /etc/mkinitcpio.conf.d ]; then
+    for f in /etc/mkinitcpio.conf.d/*.conf; do
+      [ -f "$f" ] || continue
+      if grep -qE '^[[:space:]]*COMPRESSION=' "$f"; then
+        sed -i -E 's/^([[:space:]]*)(COMPRESSION=)/\1#\2/' "$f"
+        echo "  已注释 $f 的 COMPRESSION（统一用主配置的 gzip）"
+      fi
+    done
+  fi
   depmod -a "$KREL"
   mkinitcpio -k "$KREL" -g "/boot/initrd.img-$KREL" >/tmp/mkinitcpio.log 2>&1 || {
     echo "::error::mkinitcpio 失败"; tail -30 /tmp/mkinitcpio.log; exit 1; }
   test -f "/boot/initrd.img-$KREL" || { echo "::error::mkinitcpio 没产出 initrd"; exit 1; }
-  echo "  ✓ initrd.img-$KREL  $(stat -c %s "/boot/initrd.img-$KREL") 字节"
+  # mkinitcpio 生成的 initrd 是 root 0600，assemble-image.sh 用普通用户 mkbootimg 读会 Permission denied
+  chmod 644 "/boot/initrd.img-$KREL"
+  echo "  ✓ initrd.img-$KREL  $(stat -c %s "/boot/initrd.img-$KREL") 字节  头=$(head -c 4 "/boot/initrd.img-$KREL" | od -An -tx1 | tr -d ' \n')"
 else
   echo "  ::warning::按参数跳过 initramfs —— 此时 cmdline 不能用 root=UUID="
 fi
@@ -671,8 +684,14 @@ echo "  ✓ 关键单元开机自启已落盘"
 if [ "$WITH_INITRAMFS" = "true" ]; then
   INITRD="$OUT/boot/initrd.img-$KREL"
   sudo test -f "$INITRD" || { echo "::error::缺少 $INITRD"; exit 1; }
-  sudo head -c 2 "$INITRD" | od -An -tx1 | tr -d ' \n' | grep -q 1f8b || \
-    echo "::warning::initrd 不是 gzip 格式"
+  sig=$(sudo head -c 4 "$INITRD" | od -An -tx1 | tr -d ' \n')
+  case "$sig" in
+    1f8b*)          echo "  ✓ initrd 格式：gzip" ;;
+    28b52ffd*)      echo "  ::warning::initrd 格式是 zstd（不是 gzip）" ;;
+    04224d18*)      echo "  ::warning::initrd 格式是 lz4（不是 gzip）" ;;
+    30373037*|c771*) echo "  ::warning::initrd 是未压缩 cpio（不是 gzip）" ;;
+    *)              echo "::warning::initrd 头字节未知：$sig" ;;
+  esac
 fi
 
 # ---- 10. 清理 ----
