@@ -55,15 +55,28 @@ unit_exists() {
     systemctl cat "$1" >/dev/null 2>&1
 }
 
-# php-fpm 的单元名带版本号：Debian 13 是 php8.4-fpm，Ubuntu 26.04 是 php8.5-fpm。
-# 不在脚本里写死，按系统里实际存在的单元找（以后 Debian 升 8.5 也不用改）。
+# php-fpm 的单元名：Debian 13/Ubuntu 26.04 带版本号（php8.4-fpm / php8.5-fpm），
+# Arch 不带（php-fpm.service）。不在脚本里写死，按系统里实际存在的单元找。
 php_fpm_unit() {
     u=$(systemctl list-unit-files --type=service --no-legend 2>/dev/null |
-        awk '{print $1}' | grep -E '^php[0-9.]+-fpm\.service$' | sort -V | tail -1)
-    [ -n "$u" ] && printf '%s' "$u" || printf 'php8.4-fpm.service'
+        awk '{print $1}' | grep -E '^php([0-9.]+-)?fpm\.service$' | sort -V | tail -1)
+    [ -n "$u" ] && printf '%s' "$u" || printf 'php-fpm.service'
 }
 
-unit_of()   { row "$1" | cut -d'|' -f2; }
+# 单元名跨发行版兼容：Debian/Ubuntu 是 smbd/nmbd，Arch 是 smb/nmb。
+# 只有原单元不存在时才回退，Debian/Ubuntu 上行为不变。
+canon_unit() {
+    case "$1" in
+        smbd.service|nmbd.service)
+            if ! systemctl cat "$1" >/dev/null 2>&1; then
+                alt="${1%d.service}.service"
+                systemctl cat "$alt" >/dev/null 2>&1 && { printf '%s' "$alt"; return 0; }
+            fi ;;
+    esac
+    printf '%s' "$1"
+}
+
+unit_of()   { canon_unit "$(row "$1" | cut -d'|' -f2)"; }
 port_of()   { row "$1" | cut -d'|' -f3; }
 desc_of()   { row "$1" | cut -d'|' -f4; }
 access_of() { row "$1" | cut -d'|' -f5; }
@@ -110,6 +123,7 @@ cmd_list() {
     printf '%-12s %-8s %-6s %-6s %s\n' ------------ -------- ------ ------ ----------------------------------
     while IFS='|' read -r n u p d a b c w; do
         [ -n "$n" ] || continue
+        u=$(canon_unit "$u")
         unit_exists "$u" || continue
         st=$(status_of "$n" "$u")
         [ "$st" = "active" ] && st="运行中" || st="已停止"
@@ -184,6 +198,7 @@ cmd_json() {
     out=""
     while IFS='|' read -r n u p d a b c w; do
         [ -n "$n" ] || continue
+        u=$(canon_unit "$u")
         unit_exists "$u" || continue
         st=$(status_of "$n" "$u")
         [ "$st" = "active" ] && act=true || act=false

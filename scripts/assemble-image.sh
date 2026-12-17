@@ -124,10 +124,13 @@ zstd -q -10 -T0 --rm "$IMG" -o "${IMG}.zst"
 # INFO.txt 里的"官方源"字样要跟着发行版走，别在 Ubuntu 镜像里写 Debian
 case "$DISTRO" in
     ubuntu) OS_LABEL="Ubuntu" ;;
+    arch)   OS_LABEL="Arch Linux ARM" ;;
     *)      OS_LABEL="Debian" ;;
 esac
 if [ "$DISTRO" = "ubuntu" ]; then
     DOCKER_LABEL="Ubuntu 官方 \`docker.io\`（自带 CLI）+ \`docker-compose-v2\`，开机自启。"
+elif [ "$DISTRO" = "arch" ]; then
+    DOCKER_LABEL="Arch 官方 \`docker\`（含 CLI，需 containerd）+ \`docker-compose\`，开机自启。"
 else
     DOCKER_LABEL="Debian 官方 \`docker.io\` + \`docker-compose\`（v2），开机自启。"
 fi

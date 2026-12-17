@@ -1,0 +1,173 @@
+name: Build_MSM8916_Arch
+
+# Arch Linux ARM 支线（PoC）的独立入口。
+#   - 只验证 jz02v10 单机型，只上传 Actions artifact，不发布 Release
+#   - 只跑原生 arm64 runner（ubuntu-24.04-arm），不支持 x86/qemu
+#   - 与 Debian / Ubuntu 主线完全隔离：独立 workflow + 独立 build-rootfs-arch.sh
+#   - kernel job 的缓存 key 与 build-image.yml 保持一致，可直接命中主线已编的内核
+#
+# 详细包映射与改造点见 docs/arch-linux-poc.md。
+on:
+  workflow_dispatch:
+    inputs:
+      kver_major:
+        description: '内核系列（mainline stable）'
+        default: '6.18'
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  setup:
+    runs-on: ubuntu-24.04-arm
+    outputs:
+      dtb: ${{ steps.d.outputs.dtb }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: 读取 jz02v10 设备树
+        id: d
+        run: |
+          dtb=$(awk -F'|' '$1 ~ /^[[:space:]]*jz02v10[[:space:]]*$/ {gsub(/^[ \t]+|[ \t]+$/, "", $4); print $4}' config/devices.conf)
+          [ -n "$dtb" ] || { echo "::error::config/devices.conf 里没有 jz02v10"; exit 1; }
+          echo "jz02v10 dtb=$dtb"
+          echo "dtb=$dtb" >> "$GITHUB_OUTPUT"
+
+  kernel:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 依赖
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            build-essential bc bison flex libssl-dev libelf-dev \
+            dwarves rsync cpio kmod zstd jq ccache \
+            device-tree-compiler
+
+      - name: 解析内核版本
+        id: kver
+        env:
+          KVER_MAJOR: ${{ inputs.kver_major }}
+        run: |
+          VER=$(curl -fsSL https://www.kernel.org/releases.json \
+                | jq -r --arg p "$KVER_MAJOR." \
+                  '[.releases[].version | select(startswith($p))] | sort_by(split(".")|map(tonumber)) | last')
+          [ -n "$VER" ] && [ "$VER" != "null" ] || { echo "::error::找不到 ${KVER_MAJOR}.x 的稳定版本"; exit 1; }
+          echo "内核版本 $VER"
+          echo "ver=$VER" >> "$GITHUB_OUTPUT"
+
+      # 与 build-image.yml 的 kernel 缓存保持同一 key —— 主线已经编过的内核直接复用
+      - name: 恢复内核产物
+        id: kout
+        uses: actions/cache@v4
+        with:
+          path: out/kernel
+          key: kernel-bin-${{ steps.kver.outputs.ver }}-${{ hashFiles('config/msm8916_defconfig', 'config/kernel-fragment.config', 'config/devices.conf', 'dts/**', 'patches/**', 'scripts/build-kernel.sh', 'scripts/kernel/**') }}
+
+      - name: 内核产物已命中，校验后跳过编译
+        if: steps.kout.outputs.cache-hit == 'true'
+        env:
+          VER: ${{ steps.kver.outputs.ver }}
+        run: |
+          echo "复用缓存内核产物"
+          [ -f out/kernel/Image.gz ] || { echo "::error::缓存里没有 Image.gz"; exit 1; }
+          KV=$(cat out/kernel/kernel-version.txt 2>/dev/null || echo "")
+          case "$KV" in
+            "$VER"*) echo "  版本对账 ✓ $KV" ;;
+            *) echo "::error::缓存里的内核是 $KV，本次要的是 $VER*"; exit 1 ;;
+          esac
+          got=$(ls out/kernel/dtb/*.dtb 2>/dev/null | wc -l)
+          [ "$got" -gt 0 ] || { echo "::error::缓存里没有 dtb"; exit 1; }
+          n=$(find out/kernel/modules -name '*.ko' 2>/dev/null | wc -l)
+          [ "$n" -gt 0 ] || { echo "::error::缓存里没有内核模块"; exit 1; }
+          echo "  dtb $got 份，.ko $n 个"
+
+      - name: 恢复内核源码包
+        if: steps.kout.outputs.cache-hit != 'true'
+        uses: actions/cache@v4
+        with:
+          path: work/kernel/linux-${{ steps.kver.outputs.ver }}.tar.xz
+          key: kernel-tar-${{ steps.kver.outputs.ver }}
+
+      - name: 恢复 ccache
+        if: steps.kout.outputs.cache-hit != 'true'
+        uses: actions/cache@v4
+        with:
+          path: ~/.ccache
+          key: ccache-${{ steps.kver.outputs.ver }}-${{ hashFiles('config/msm8916_defconfig', 'config/kernel-fragment.config') }}
+          restore-keys: |
+            ccache-${{ steps.kver.outputs.ver }}-
+
+      - name: 编译内核
+        if: steps.kout.outputs.cache-hit != 'true'
+        env:
+          KVER_MAJOR: ${{ inputs.kver_major }}
+          KVER: ${{ steps.kver.outputs.ver }}
+          OUT: ${{ github.workspace }}/out/kernel
+          WORK: ${{ github.workspace }}/work/kernel
+        run: |
+          chmod +x scripts/*.sh
+          ./scripts/build-kernel.sh
+
+      - name: 上传内核产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernel-${{ inputs.kver_major }}
+          path: out/kernel
+          if-no-files-found: error
+          compression-level: 6
+
+  image:
+    needs: [setup, kernel]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 取内核产物
+        uses: actions/download-artifact@v4
+        with:
+          name: kernel-${{ inputs.kver_major }}
+          path: out/kernel
+
+      - name: 依赖
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            e2fsprogs zstd jq uuid-runtime unzip python3
+
+      - name: 制作 Arch rootfs
+        env:
+          DISTRO: arch
+          SUITE: rolling
+          MIRROR: https://mirrors.tuna.tsinghua.edu.cn/archlinuxarm
+          BOARD: jz02v10
+          DTB: ${{ needs.setup.outputs.dtb }}
+          KERNEL_DIR: ${{ github.workspace }}/out/kernel
+          OUT: ${{ github.workspace }}/out/rootfs
+        run: |
+          chmod +x scripts/*.sh
+          ./scripts/build-rootfs-arch.sh
+
+      - name: 组装镜像
+        env:
+          ROOTFS: ${{ github.workspace }}/out/rootfs
+          BOARD: jz02v10
+          DTB: ${{ needs.setup.outputs.dtb }}
+          DISTRO: arch
+          SUITE: rolling
+          KERNEL_DIR: ${{ github.workspace }}/out/kernel
+          OUT: ${{ github.workspace }}/out/image
+        run: |
+          ./scripts/assemble-image.sh
+
+      - name: 上传镜像
+        uses: actions/upload-artifact@v4
+        with:
+          name: image-arch-rolling-jz02v10
+          path: out/image
+          if-no-files-found: error
+          compression-level: 0

@@ -1,0 +1,4 @@
+#!/bin/sh
+# Arch 没有 etherwake 包，等价工具是 wol（调用语法关键字一致：wol -i <网卡> <MAC>）。
+# 共用 overlay 的 wol 脚本固定调 etherwake，这里做个转发，不改共用脚本。
+exec wol "$@"

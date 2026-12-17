@@ -1,0 +1,600 @@
+#!/usr/bin/env bash
+# Arch Linux ARM 支线（PoC）的 rootfs 制作脚本。
+#
+# 与主线 build-rootfs.sh（Debian/Ubuntu，mmdebstrap）完全独立：
+#   - bootstrap：下载 ALARM 的 aarch64 通用 rootfs tarball，解包后用 pacman
+#   - 只在原生 arm64 runner 上跑（aarch64 二进制直接 chroot 执行，不用 qemu）
+#   - 复用 kernel 产物、scripts/install-fn-knock.sh、assemble-image.sh、overlay/common
+#   - Arch 专属文件在 scripts/overlay/distro/arch/
+#
+# 输入环境变量：
+#   BOARD / DTB       来自 config/devices.conf（PoC 只验证 jz02v10）
+#   KERNEL_DIR        内核产物目录（build-kernel.sh 的输出）
+#   OUT               rootfs 输出目录，默认 ./out/rootfs
+#   MIRROR            ALARM 镜像根，默认 tuna
+#   WITH_INITRAMFS    是否生成 initramfs，默认 true
+#
+# 设计说明与包映射见 docs/arch-linux-poc.md。
+
+set -euo pipefail
+
+DISTRO="${DISTRO:-arch}"
+SUITE="${SUITE:-rolling}"
+BOARD="${BOARD:?需要 BOARD}"
+DTB="${DTB:?需要 DTB}"
+KERNEL_DIR="${KERNEL_DIR:?需要 KERNEL_DIR}"
+REPO="$(cd "$(dirname "$0")/.." && pwd)"
+OUT="${OUT:-$PWD/out/rootfs}"
+MIRROR="${MIRROR:-https://mirrors.tuna.tsinghua.edu.cn/archlinuxarm}"
+MIRROR="${MIRROR%/}"
+WITH_INITRAMFS="${WITH_INITRAMFS:-true}"
+WITH_FN_KNOCK="${WITH_FN_KNOCK:-true}"
+
+log() { printf '\n=== %s ===\n' "$*"; }
+
+if [ "$(uname -m)" != "aarch64" ]; then
+  echo "::error::Arch PoC 只支持原生 arm64 runner（ubuntu-24.04-arm），当前 $(uname -m)"
+  exit 1
+fi
+
+trap 'cleanup' EXIT
+cleanup() {
+  set +e
+  # /dev/pts 必须先于 /dev 卸载
+  for m in dev/pts dev proc sys; do
+    t="$OUT/$m"
+    mountpoint -q "$t" 2>/dev/null || continue
+    sudo umount "$t" 2>/dev/null || sudo umount -l "$t" 2>/dev/null
+  done
+  if grep -q " $OUT/" /proc/mounts; then
+    echo "::warning::rootfs 里仍有挂载点未卸载："
+    grep " $OUT/" /proc/mounts | sed 's/^/  /'
+  fi
+  rm -f /tmp/setup-chroot-arch.sh /tmp/arch-rootfs.tar.gz 2>/dev/null || true
+  set -e
+}
+
+# ---- 1. 下载并解包 ALARM 通用 rootfs ----
+log "下载 Arch Linux ARM aarch64 rootfs"
+TARBALL=/tmp/arch-rootfs.tar.gz
+if ! curl -fL --retry 3 --retry-delay 3 -m 900 -o "$TARBALL" \
+      "$MIRROR/os/ArchLinuxARM-aarch64-latest.tar.gz"; then
+  echo "  $MIRROR 下载失败，退回官方源 os.archlinuxarm.org"
+  curl -fL --retry 3 --retry-delay 3 -m 900 -o "$TARBALL" \
+    "http://os.archlinuxarm.org/os/ArchLinuxARM-aarch64-latest.tar.gz"
+fi
+echo "  $(du -h "$TARBALL" | cut -f1)  $(sha256sum "$TARBALL" | cut -c1-16)…"
+
+log "解包 rootfs"
+rm -rf "$OUT"; mkdir -p "$OUT"
+sudo tar -xzf "$TARBALL" -C "$OUT"
+sudo test -x "$OUT/usr/bin/pacman" || { echo "::error::解包后没有 /usr/bin/pacman"; exit 1; }
+sudo du -sh "$OUT"
+
+# 挂载点：后面所有 chroot（pacman-key / pacman / 配置 / mkinitcpio）都要用
+sudo mkdir -p "$OUT/dev" "$OUT/dev/pts" "$OUT/proc" "$OUT/sys"
+sudo mount --bind /dev "$OUT/dev"
+sudo mount --bind /dev/pts "$OUT/dev/pts"
+sudo mount -t proc proc "$OUT/proc"
+sudo mount -t sysfs sys "$OUT/sys"
+
+# chroot 里 pacman 要能解析域名
+sudo cp -L /etc/resolv.conf "$OUT/etc/resolv.conf" 2>/dev/null || true
+
+# ---- 2. 源与 pacman 配置 ----
+log "配置 ALARM 镜像源与 pacman"
+sudo mkdir -p "$OUT/etc/pacman.d"
+printf 'Server = %s/$arch/$repo\n' "$MIRROR" | sudo tee "$OUT/etc/pacman.d/mirrorlist" >/dev/null
+sudo python3 - "$OUT/etc/pacman.conf" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p, encoding='utf-8').read()
+if 'NoExtract' not in s:
+    # 和 Debian 侧 dpkg path-exclude 等价：man/doc/info 不落盘。locale 保留（中文界面要用）
+    add = ('NoExtract = usr/share/man/*\n'
+           'NoExtract = usr/share/doc/*\n'
+           'NoExtract = usr/share/info/*\n')
+    assert '[options]\n' in s
+    s = s.replace('[options]\n', '[options]\n' + add, 1)
+    open(p, 'w', encoding='utf-8').write(s)
+    print("  已给 pacman.conf 加 NoExtract（man/doc/info）")
+PY
+
+log "初始化 pacman keyring（archlinuxarm）"
+sudo chroot "$OUT" /bin/bash -c 'export LC_ALL=C; pacman-key --init && pacman-key --populate archlinuxarm' 2>&1 | tail -6
+
+# ---- 3. 移除 ALARM 自带内核与固件（本项目自带 6.18 内核）----
+log "移除 ALARM 自带内核 / 固件"
+sudo chroot "$OUT" /bin/bash -c '
+set -e
+pkgs=$(pacman -Qq | grep -E "^linux-firmware" || true)
+pacman -Rdd --noconfirm linux-aarch64 $pkgs
+' 2>&1 | tail -8
+sudo rm -rf "$OUT/boot/"* "$OUT/usr/lib/modules/"* 2>/dev/null || true
+sudo mkdir -p "$OUT/boot/dtb" "$OUT/usr/lib/modules"
+echo "  剩余 /usr/lib/firmware $(sudo du -sh "$OUT/usr/lib/firmware" 2>/dev/null | cut -f1)"
+
+# ---- 4. 安装软件包 ----
+# 包映射表见 docs/arch-linux-poc.md。全部来自 ALARM core/extra。
+PKGS_ARCH="
+  bash coreutils filesystem findutils grep gawk sed tar gzip bzip2 xz zstd
+  systemd systemd-sysvcompat sudo openssh ca-certificates less nano procps-ng psmisc
+  sysfsutils ethtool net-tools shadow iproute2 iputils kmod usbutils e2fsprogs util-linux
+  networkmanager dnsmasq wpa_supplicant iw wireless-regdb hostapd
+  modemmanager libqmi libmbim
+  zram-generator
+  docker containerd docker-compose docker-buildx
+  cockpit cockpit-files cockpit-storaged
+  nginx php php-fpm php-gd
+  samba aria2 qbittorrent-nox syncthing
+  nftables iptables wol
+  vim tmux file tree zip unzip ncdu ntfs-3g plocate
+  glances python-jinja
+  curl wget rsync htop fastfetch
+"
+log "pacman -Syu 安装 Arch 软件包"
+# shellcheck disable=SC2086
+sudo chroot "$OUT" /bin/bash -c "export LC_ALL=C; pacman -Syu --noconfirm --needed --disable-download-timeout $(echo $PKGS_ARCH)" 2>&1 | tail -30
+
+# 安装完整性断言：缺一个关键二进制就早退，别拖到 chroot 配置阶段
+for f in usr/bin/pacman usr/bin/systemctl usr/bin/nginx usr/bin/php-fpm usr/bin/glances \
+         usr/lib/cockpit/cockpit-ws usr/bin/dockerd usr/bin/smbd usr/bin/aria2c usr/bin/sshd; do
+  sudo test -x "$OUT/$f" || { echo "::error::rootfs 里缺 $f"; exit 1; }
+done
+echo "  ✓ 关键可执行文件齐全"
+ls "$OUT/etc/nginx/nginx.conf" "$OUT/etc/php/php-fpm.conf" >/dev/null
+sudo test -f "$OUT/usr/share/cockpit/files/index.html" || echo "  ::warning::未找到 cockpit-files 的 /usr/share/cockpit/files/index.html（继续）"
+
+# 镜像内 pacman 源断言：pacman-mirrorlist 升级可能写 .pacnew，但原 mirrorlist 不应被换掉
+grep -q "$MIRROR" "$OUT/etc/pacman.d/mirrorlist" || {
+  echo "::error::/etc/pacman.d/mirrorlist 不是 $MIRROR"; cat "$OUT/etc/pacman.d/mirrorlist"; exit 1; }
+
+# ---- 5. 装内核 / 固件 ----
+log "安装内核到 rootfs"
+KREL=$(cat "$KERNEL_DIR/kernel-version.txt")
+sudo cp -f "$KERNEL_DIR/Image.gz" "$OUT/boot/Image.gz"
+sudo cp -f "$KERNEL_DIR/dtb/${DTB}.dtb" "$OUT/boot/dtb/"
+sudo cp -f "$KERNEL_DIR/dtb/"*.dtb "$OUT/boot/dtb/"
+
+# Arch 是 merged-usr：/lib -> usr/lib；用 chroot 视角解析真实路径
+LIBREAL=$(sudo chroot "$OUT" readlink -f /lib 2>/dev/null || echo /usr/lib)
+MODROOT="$OUT${LIBREAL}/modules"
+sudo mkdir -p "$MODROOT"
+sudo rm -rf "$MODROOT/$KREL"
+sudo cp -a "$KERNEL_DIR/modules/lib/modules/$KREL" "$MODROOT/"
+sudo chroot "$OUT" test -d "/lib/modules/$KREL" || { echo "::error::chroot 内看不到 /lib/modules/$KREL"; exit 1; }
+echo "  内核 $KREL（.ko $(sudo chroot "$OUT" find "/lib/modules/$KREL" -name '*.ko*' | wc -l) 个），dtb $(sudo ls "$OUT/boot/dtb" | wc -l) 份"
+
+if [ -d "$REPO/firmware/wcnss" ]; then
+  log "安装 WCNSS 无线固件"
+  FWROOT="$OUT${LIBREAL}/firmware"
+  sudo mkdir -p "$FWROOT/wlan/prima"
+  sudo cp -f "$REPO/firmware/wcnss/"wcnss.* "$FWROOT/"
+  sudo cp -f "$REPO/firmware/wcnss/wlan_nv/WCNSS_qcom_wlan_nv.bin" "$FWROOT/wlan/prima/"
+  n=$(sudo chroot "$OUT" sh -c 'ls /lib/firmware/wcnss.* 2>/dev/null | wc -l')
+  echo "  wcnss.* $n 个文件"
+  [ "$n" -ge 9 ] || { echo "::error::WCNSS 固件不全"; exit 1; }
+fi
+
+# ---- 6. fn-knock（复用主线安装器，纯解包无发行版依赖）----
+if [ "$WITH_FN_KNOCK" = "true" ]; then
+  log "预装 fn-knock"
+  OUT="$OUT" REPO="$REPO" bash "$REPO/scripts/install-fn-knock.sh"
+fi
+
+# ---- 7. 一体化服务的官方静态二进制（与主线同一套版本）----
+log "安装一体化服务的官方二进制"
+svc_tmp=/tmp/svcpkg-arch
+sudo rm -rf "$svc_tmp"; mkdir -p "$svc_tmp"
+fetch() {
+  curl -fsSL --retry 3 --retry-delay 2 -m 300 -o "$2" "$1" || { echo "::error::下载失败：$1"; exit 1; }
+}
+GB=https://github.com
+fetch "$GB/sigoden/dufs/releases/download/v0.47.0/dufs-v0.47.0-aarch64-unknown-linux-musl.tar.gz" "$svc_tmp/dufs.tgz"
+fetch "$GB/cloudflare/cloudflared/releases/download/2026.12.0/cloudflared-linux-arm64" "$svc_tmp/cloudflared"
+fetch "$GB/fatedier/frp/releases/download/v0.72.0/frp_0.72.0_linux_arm64.tar.gz" "$svc_tmp/frp.tgz"
+fetch "$GB/MetaCubeX/mihomo/releases/download/v1.19.34/mihomo-linux-arm64-v1.19.34.gz" "$svc_tmp/mihomo.gz"
+fetch "$GB/gtsteffaniak/filebrowser/releases/download/v2.1.0-stable/linux-arm64-filebrowser" "$svc_tmp/filebrowser"
+fetch "$GB/mayswind/AriaNg/releases/download/1.3.15/AriaNg-1.3.15.zip" "$svc_tmp/ariang.zip"
+fetch "$GB/Zephyruso/zashboard/releases/download/v3.30.0/dist-no-fonts.zip" "$svc_tmp/zashboard.zip"
+fetch "$GB/typecho/typecho/releases/download/v1.3.0/typecho.zip" "$svc_tmp/typecho.zip"
+
+untar_pick() {
+  d="$svc_tmp/x.$$"; mkdir -p "$d"
+  tar xzf "$1" -C "$d" || { echo "::error::解包失败 $1"; exit 1; }
+  P=$(find "$d" -maxdepth 2 -type f -name "$2" | head -1)
+  [ -n "$P" ] || { echo "::error::$1 里找不到 $2"; exit 1; }
+}
+sudo mkdir -p "$OUT/opt/dufs"
+untar_pick "$svc_tmp/dufs.tgz" dufs
+sudo install -m 755 "$P" "$OUT/opt/dufs/dufs"
+sudo mkdir -p "$OUT/opt/cloudflared"
+sudo install -m 755 "$svc_tmp/cloudflared" "$OUT/opt/cloudflared/cloudflared"
+sudo mkdir -p "$OUT/opt/frp"
+untar_pick "$svc_tmp/frp.tgz" frpc
+sudo install -m 755 "$P" "$OUT/opt/frp/frpc"
+untar_pick "$svc_tmp/frp.tgz" frps
+sudo install -m 755 "$P" "$OUT/opt/frp/frps"
+sudo mkdir -p "$OUT/opt/mihomo"
+gunzip -f "$svc_tmp/mihomo.gz"
+sudo install -m 755 "$svc_tmp/mihomo" "$OUT/opt/mihomo/mihomo"
+sudo mkdir -p "$OUT/opt/filebrowser"
+sudo install -m 755 "$svc_tmp/filebrowser" "$OUT/opt/filebrowser/filebrowser"
+sudo mkdir -p "$OUT/opt/ariang"
+unzip -q -o "$svc_tmp/ariang.zip" -d "$svc_tmp/ariang"
+if [ -f "$svc_tmp/ariang/index.html" ]; then
+  aria_src="$svc_tmp/ariang"
+else
+  aria_src=$(dirname "$(find "$svc_tmp/ariang" -maxdepth 2 -name index.html | head -1)")
+fi
+sudo cp -a "$aria_src/." "$OUT/opt/ariang/"
+sudo python3 - "$OUT/opt/ariang/index.html" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+if "ariaNgAutoRpc" not in s:
+    js = ('<script id="ariaNgAutoRpc">(function(){try{var h=location.hash||"";'
+          'if(!h||h==="#"||h==="#!"){var sec=btoa(atob("MTIzNDU2Nzg="));'
+          'var proto=location.protocol==="https:"?"https":"http";'
+          'location.replace(location.pathname+"#!/settings/rpc/set/"+proto+"/"'
+          '+location.hostname+"/6800/jsonrpc/"+encodeURIComponent(sec));}}catch(e){}})();</script>')
+    i = s.find("</head>")
+    assert i >= 0, "no </head>"
+    open(p, "w", encoding="utf-8").write(s[:i] + js + "\n" + s[i:])
+    print("AriaNg: 已注入自动 RPC 配置")
+PY
+sudo rm -rf "$OUT/etc/mihomo/ui"
+sudo mkdir -p "$OUT/etc/mihomo/ui"
+mkdir -p "$svc_tmp/zashboard"
+unzip -q -o "$svc_tmp/zashboard.zip" -d "$svc_tmp/zashboard"
+if [ -d "$svc_tmp/zashboard/dist" ]; then
+  sudo cp -a "$svc_tmp/zashboard/dist/." "$OUT/etc/mihomo/ui/"
+else
+  sudo cp -a "$svc_tmp/zashboard/." "$OUT/etc/mihomo/ui/"
+fi
+[ -f "$OUT/etc/mihomo/ui/index.html" ] || { echo "::error::Zashboard 缺 index.html"; exit 1; }
+sudo mkdir -p "$OUT/srv/typecho"
+mkdir -p "$svc_tmp/typecho"
+unzip -q -o "$svc_tmp/typecho.zip" -d "$svc_tmp/typecho"
+if [ -f "$svc_tmp/typecho/index.php" ]; then
+  tc_src="$svc_tmp/typecho"
+else
+  tc_src=$(dirname "$(find "$svc_tmp/typecho" -maxdepth 2 -name index.php | head -1)")
+fi
+sudo cp -a "$tc_src/." "$OUT/srv/typecho/"
+
+chk_arch() {
+  f="$1"
+  [ -x "$f" ] || { echo "::error::${f#$OUT/} 没有可执行位"; exit 1; }
+  mag=$(od -An -tx1 -j0 -N4 "$f" | tr -d ' \n')
+  mach=$(od -An -tx1 -j18 -N2 "$f" | tr -d ' \n')
+  [ "$mag" = "7f454c46" ] || { echo "::error::${f#$OUT/} 不是 ELF"; exit 1; }
+  [ "$mach" = "b700" ] || { echo "::error::${f#$OUT/} 不是 aarch64（e_machine=$mach）"; exit 1; }
+}
+for b in opt/dufs/dufs opt/cloudflared/cloudflared opt/frp/frpc opt/mihomo/mihomo opt/filebrowser/filebrowser; do
+  chk_arch "$OUT/$b"
+done
+[ -f "$OUT/opt/ariang/index.html" ] || { echo "::error::AriaNg 缺 index.html"; exit 1; }
+[ -f "$OUT/srv/typecho/index.php" ] || { echo "::error::Typecho 缺 index.php"; exit 1; }
+echo "  ✓ dufs / cloudflared / frp / mihomo / filebrowser / AriaNg / Zashboard / typecho"
+
+# SimAdmin
+log "安装 SimAdmin"
+fetch "$GB/3899/SimAdmin/releases/download/v1.2.5/simadmin-aarch64-v1.2.5.tar.gz" "$svc_tmp/simadmin.tgz"
+rm -rf "$svc_tmp/simadmin"; mkdir -p "$svc_tmp/simadmin"
+tar xzf "$svc_tmp/simadmin.tgz" -C "$svc_tmp/simadmin"
+sa_bin=$(find "$svc_tmp/simadmin" -maxdepth 3 -type f -name simadmin | head -1)
+[ -n "$sa_bin" ] || { echo "::error::SimAdmin 里找不到主程序"; exit 1; }
+sa_dir=$(dirname "$sa_bin")
+[ -d "$sa_dir/www" ] || { echo "::error::SimAdmin 里缺 www/"; exit 1; }
+sudo mkdir -p "$OUT/opt/simadmin"
+sudo install -m 755 "$sa_bin" "$OUT/opt/simadmin/simadmin"
+sudo cp -a "$sa_dir/www" "$OUT/opt/simadmin/www"
+[ -f "$sa_dir/meta.json" ] && sudo install -m 644 "$sa_dir/meta.json" "$OUT/opt/simadmin/meta.json" || true
+chk_arch "$OUT/opt/simadmin/simadmin"
+echo "  ✓ SimAdmin"
+
+# Glances：Arch 包自带 Web UI 和 glances.service，但 ip 插件在 4.5.9 已不再用 netifaces，
+# 不再需要主线那套 PyPI 补前端 / netifaces2 的步骤，这里只做断言。
+log "检查 Glances 包布局"
+GL_STATIC=$(sudo find "$OUT/usr/lib" -type d -path "*/glances/outputs/static/public" 2>/dev/null | head -1)
+[ -n "$GL_STATIC" ] && [ -f "$GL_STATIC/glances.js" ] || {
+  echo "::error::Arch glances 包里没有 outputs/static/public/glances.js"; exit 1; }
+sudo test -f "$OUT/etc/glances/glances.conf" || { echo "::error::缺少 /etc/glances/glances.conf"; exit 1; }
+echo "  ✓ Glances Web UI 静态文件由包自带"
+
+# ---- 8. overlay ----
+log "铺 overlay：common → distro/arch → device"
+for d in "$REPO/scripts/overlay/common" "$REPO/scripts/overlay/distro/arch" "$REPO/scripts/overlay/device/$BOARD"; do
+  if [ -d "$d" ]; then
+    echo "  $(basename "$(dirname "$d")")/$(basename "$d")"
+    sudo cp -a "$d/." "$OUT/"
+  fi
+done
+
+# ---- 8.2 可执行位 / 基础断言 ----
+sudo chmod 755 "$OUT"/usr/local/bin/* "$OUT"/usr/local/sbin/* 2>/dev/null || true
+exec_bad=0
+for f in $(find "$OUT/usr/local/bin" "$OUT/usr/local/sbin" -type f 2>/dev/null); do
+  head -1 "$f" 2>/dev/null | grep -q '^#!' || continue
+  [ -x "$f" ] || { echo "::error::$f 没有可执行位"; exec_bad=$((exec_bad+1)); }
+done
+[ "$exec_bad" -eq 0 ] || exit 1
+echo "  ✓ /usr/local/{bin,sbin} 脚本均可执行"
+
+for p in ports docker temp wol apps search; do
+  for f in manifest.json index.html app.js style.css; do
+    [ -f "$OUT/usr/share/cockpit/$p/$f" ] || { echo "::error::缺少 $p 插件文件 $f"; exit 1; }
+  done
+done
+echo "  ✓ 六个自写 Cockpit 页就位"
+
+[ -f "$OUT/etc/udev/rules.d/61-automount.rules" ] || { echo "::error::缺少 automount udev 规则"; exit 1; }
+[ -f "$OUT/etc/systemd/system/automount@.service" ] || { echo "::error::缺少 automount@.service"; exit 1; }
+[ -x "$OUT/usr/local/sbin/automount" ] || { echo "::error::automount 缺失"; exit 1; }
+[ -f "$OUT/usr/share/doc/msm8916/使用说明.md" ] || { echo "::error::缺少使用说明"; exit 1; }
+[ -x "$OUT/usr/local/bin/msm8916-help" ] || { echo "::error::msm8916-help 缺失"; exit 1; }
+
+# Arch 专属 nginx 配置断言
+grep -q '^user http;' "$OUT/etc/nginx/nginx.conf" || { echo "::error::Arch nginx.conf 未设 user http"; exit 1; }
+[ -f "$OUT/etc/nginx/sites-available/typecho.conf" ] || { echo "::error::缺少 arch typecho.conf"; exit 1; }
+grep -q '/run/php-fpm/php-fpm.sock' "$OUT/etc/nginx/sites-available/typecho.conf" || {
+  echo "::error::typecho.conf 的 php-fpm socket 不是 /run/php-fpm/php-fpm.sock"; exit 1; }
+echo "  ✓ Arch nginx / php-fpm 配置就位"
+
+[ -x "$OUT/usr/bin/vim" ] || { echo "::error::rootfs 里没有 vim"; exit 1; }
+echo "  ✓ 编辑器：vim"
+
+# ---- 8.3 overlay 完整性与格式自检（与主线同一套规则）----
+log "校验 overlay 文件"
+cr_bad=0
+for f in $(find "$OUT/usr/local" "$OUT/etc/systemd" -type f 2>/dev/null); do
+  if grep -qI $'\r' "$f" 2>/dev/null; then
+    echo "::error::$f 含 CR（行尾必须是 LF）"; cr_bad=$((cr_bad+1))
+  fi
+done
+[ "$cr_bad" -eq 0 ] || exit 1
+
+sh_bad=0
+for f in $(find "$OUT/usr/local/bin" "$OUT/usr/local/sbin" -type f 2>/dev/null); do
+  head -1 "$f" 2>/dev/null | grep -q '^#!.*sh' || continue
+  if head -1 "$f" | grep -q 'bash'; then
+    bash -n "$f" 2>/tmp/shn.err || { echo "::error::$f 语法错误（bash）：$(head -2 /tmp/shn.err | tr '\n' ' ')"; sh_bad=$((sh_bad+1)); }
+  else
+    sh -n "$f" 2>/tmp/shn.err || { echo "::error::$f 语法错误（sh）：$(head -2 /tmp/shn.err | tr '\n' ' ')"; sh_bad=$((sh_bad+1)); }
+  fi
+done
+[ "$sh_bad" -eq 0 ] || exit 1
+[ -x "$OUT/bin/bash" ] || { echo "::error::rootfs 没有 /bin/bash"; exit 1; }
+
+fn_bad=0
+for f in $(find "$OUT/usr/local/bin" "$OUT/usr/local/sbin" -type f 2>/dev/null); do
+  head -1 "$f" 2>/dev/null | grep -q '^#!.*sh' || continue
+  for fn in $(grep -oE '^[A-Za-z_][A-Za-z0-9_]*\(\)' "$f" 2>/dev/null | tr -d '()' | sort -u); do
+    if command -v "$fn" >/dev/null 2>&1; then
+      echo "::error::$(basename "$f") 里的函数 $fn() 与系统命令同名"; fn_bad=$((fn_bad+1))
+    fi
+  done
+done
+[ "$fn_bad" -eq 0 ] || exit 1
+
+bad=0
+for f in $(find "$OUT/etc/systemd/system" -type f \( -name '*.service' -o -name '*.conf' \) 2>/dev/null); do
+  first=$(grep -m1 -vE '^\s*(#|$)' "$f" 2>/dev/null || true)
+  case "$first" in
+    \[*) ;;
+    *) echo "::error::$f 第一个有效行不是 [Section]：$first"; bad=$((bad+1)) ;;
+  esac
+done
+[ "$bad" -eq 0 ] || exit 1
+echo "  ✓ 无 CR，脚本语法/函数名/systemd 单元格式正常"
+
+sudo chown -R root:root "$OUT/etc" "$OUT/usr/local" "$OUT/opt" 2>/dev/null || true
+sudo chmod 600 "$OUT"/etc/NetworkManager/system-connections/*.nmconnection 2>/dev/null || true
+
+# ---- 9. chroot 配置 ----
+log "chroot 内配置（Arch）"
+cat > /tmp/setup-chroot-arch.sh <<'CHROOT'
+set -e
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+echo "$BOARD" > /etc/hostname
+printf '127.0.0.1\tlocalhost\n127.0.1.1\t%s\n' "$BOARD" > /etc/hosts
+
+# 默认的 alarm 用户带着公开默认密码，删掉
+id alarm >/dev/null 2>&1 && userdel -r alarm >/dev/null 2>&1 || true
+
+# 账号：root / 12345678，user / 12345678（带 sudo）。Arch 的 sudo 组是 wheel
+echo 'root:12345678' | chpasswd
+id user >/dev/null 2>&1 || useradd -m -s /bin/bash -G wheel user
+echo 'user:12345678' | chpasswd
+echo 'user ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/user
+chmod 440 /etc/sudoers.d/user
+getent group docker >/dev/null || groupadd -r docker
+
+# SSH（Arch 单元名是 sshd.service）
+mkdir -p /etc/ssh/sshd_config.d
+printf 'PasswordAuthentication yes\nPermitRootLogin yes\n' > /etc/ssh/sshd_config.d/10-defaults.conf
+systemctl enable sshd.service >/dev/null 2>&1 || true
+
+systemctl disable NetworkManager-wait-online.service >/dev/null 2>&1 || true
+
+# 基础服务（与主线一致；个别单元在 Arch 上不存在时容错）
+systemctl enable usb-mode.service >/dev/null 2>&1 || true
+systemctl enable wifi-ap.service >/dev/null 2>&1 || true
+systemctl enable led-wlan.service >/dev/null 2>&1 || true
+chmod 600 /etc/wifi-relay.conf >/dev/null 2>&1 || true
+systemctl disable hostapd.service >/dev/null 2>&1 || true
+systemctl enable hotspot-nat.service >/dev/null 2>&1 || true
+systemctl disable fn-knock.service >/dev/null 2>&1 || true
+systemctl disable docker.service docker.socket containerd.service >/dev/null 2>&1 || true
+systemctl enable cockpit.socket >/dev/null 2>&1 || true
+systemctl enable ModemManager.service >/dev/null 2>&1 || true
+systemctl enable rmtfs.service >/dev/null 2>&1 || true
+systemctl enable resize-rootfs.service >/dev/null 2>&1 || true
+systemctl enable systemd-timesyncd.service >/dev/null 2>&1 || true
+systemctl enable usb-gadget.service >/dev/null 2>&1 || true
+systemctl enable NetworkManager.service >/dev/null 2>&1 || true
+systemctl disable systemd-networkd.service >/dev/null 2>&1 || true
+systemctl enable getty@ttyMSM0.service >/dev/null 2>&1 || true
+systemctl enable getty@ttyGS0.service >/dev/null 2>&1 || true
+systemctl mask serial-getty@ttyMSM0.service >/dev/null 2>&1 || true
+
+# 一体化服务账号与目录
+NOLOGIN=/usr/bin/nologin
+getent group qbt >/dev/null || groupadd -r qbt
+getent passwd qbt >/dev/null || useradd -r -g qbt -d /var/lib/qbittorrent -s "$NOLOGIN" qbt
+getent group fb >/dev/null || groupadd -r fb
+getent passwd fb >/dev/null || useradd -r -g fb -d /var/lib/filebrowser -s "$NOLOGIN" fb
+getent group srv >/dev/null || groupadd -r srv
+getent passwd srv >/dev/null || useradd -r -g srv -m -d /var/lib/syncthing -s "$NOLOGIN" srv
+
+mkdir -p /srv/files /srv/downloads /srv/typecho
+mkdir -p /var/lib/qbittorrent /var/lib/filebrowser /var/lib/aria2 /var/lib/syncthing
+touch /var/lib/aria2/session
+chmod 644 /var/lib/aria2/session
+mkdir -p /var/lib/filebrowser/.cache
+chown -R qbt:qbt /var/lib/qbittorrent
+chown -R fb:fb /var/lib/filebrowser
+chown -R srv:srv /var/lib/syncthing
+chown -R http:http /srv/typecho
+chown -R fb:fb /srv/files
+chmod 775 /srv/files
+usermod -aG fb root 2>/dev/null || true
+
+# nginx：Arch 包没有 sites-enabled，由 arch overlay 的 nginx.conf include
+mkdir -p /etc/nginx/sites-enabled /var/log/nginx
+rm -f /etc/nginx/sites-enabled/*
+for s in typecho ariang; do
+  ln -sf "/etc/nginx/sites-available/$s.conf" "/etc/nginx/sites-enabled/$s.conf"
+done
+nginx -t >/tmp/nginx-t.log 2>&1 || { echo "::error::nginx 配置有误"; cat /tmp/nginx-t.log; exit 1; }
+systemctl enable nginx.service >/dev/null 2>&1 || true
+
+systemctl enable plocate-updatedb.timer >/dev/null 2>&1 || true
+systemctl disable php-fpm.service >/dev/null 2>&1 || true
+systemctl disable smb.service nmb.service samba-bgqd.service >/dev/null 2>&1 || true
+systemctl disable glances.service >/dev/null 2>&1 || true
+# 4.5.9 默认已经是公网查询开启；这里保留 sed 兼容旧配置
+sed -i '/^\[ip\]/,/^\[/{s/^public_disabled=True/public_disabled=False/}' /etc/glances/glances.conf 2>/dev/null || true
+
+if command -v smbpasswd >/dev/null 2>&1; then
+  printf '12345678\n12345678\n' | smbpasswd -s -a user >/dev/null 2>&1 || \
+    echo "  注意：smbpasswd 初始化失败，首次共享时手工执行 sudo smbpasswd -a user"
+  testparm -s >/dev/null 2>&1 || echo "  ::warning::smb.conf 有语法问题"
+fi
+
+mkdir -p /etc/docker /var/lib/docker
+cat > /etc/docker/daemon.json <<'DOCKERD'
+{
+  "log-driver": "json-file",
+  "log-opts": { "max-size": "10m", "max-file": "2" },
+  "data-root": "/var/lib/docker",
+  "registry-mirrors": [
+    "https://docker.m.daocloud.io",
+    "https://docker.1ms.run",
+    "https://docker.1panel.live"
+  ]
+}
+DOCKERD
+
+mkdir -p /etc/systemd
+cat > /etc/systemd/zram-generator.conf <<'ZRAM'
+[zram0]
+zram-size = min(ram / 2, 1024)
+compression-algorithm = lzo-rle
+ZRAM
+mkdir -p /etc/sysctl.d
+printf 'vm.swappiness=100\n' > /etc/sysctl.d/99-zram.conf
+
+# 语言与时区（Arch 用 /etc/locale.conf）
+sed -i 's/^# *zh_CN.UTF-8 UTF-8/zh_CN.UTF-8 UTF-8/' /etc/locale.gen
+sed -i 's/^# *en_US.UTF-8 UTF-8/en_US.UTF-8 UTF-8/' /etc/locale.gen
+locale-gen >/dev/null 2>&1 || true
+[ -e /usr/lib/locale/zh_CN.utf8 ] || echo "  ::warning::zh_CN.UTF-8 locale 未生成"
+printf 'LANG=zh_CN.UTF-8\n' > /etc/locale.conf
+if [ -e /usr/share/zoneinfo/Asia/Shanghai ]; then
+  ln -sf /usr/share/zoneinfo/Asia/Shanghai /etc/localtime
+fi
+
+printf '%s\n' 'if [ -n "$PS1" ] && [ "${SHLVL:-1}" = "1" ] && command -v fastfetch >/dev/null 2>&1; then' \
+              '    fastfetch 2>/dev/null || true' \
+              'fi' > /etc/profile.d/90-fastfetch.sh
+chmod 644 /etc/profile.d/90-fastfetch.sh
+
+# 构建标识
+OSNAME="Arch Linux ARM"
+cat > /etc/issue <<ISSUE
+MSM8916 $OSNAME (Ninethree) \\n \\l
+ISSUE
+: > /etc/motd
+
+rm -f /etc/issue.d/cockpit.issue
+systemctl mask cockpit-issue.service >/dev/null 2>&1 || true
+
+# /etc/os-release 在 Arch 是指向 ../usr/lib/os-release 的软链，追加会穿透过去
+grep -q '^BUILD_BY=' /etc/os-release 2>/dev/null || echo 'BUILD_BY="Ninethree"' >> /etc/os-release
+printf 'IMAGE_ID="msm8916-%s"\nIMAGE_VERSION="%s"\n' "$DISTRO" "$KREL" >> /etc/os-release
+
+printf '# <file system>  <mount point>  <type>  <options>  <dump>  <pass>\n' > /etc/fstab
+
+# ---- initramfs（mkinitcpio，不走 autodetect，避免探测到构建机而非目标机）----
+if [ "$WITH_INITRAMFS" = "true" ]; then
+  cat > /etc/mkinitcpio.conf <<'MK'
+MODULES=()
+BINARIES=()
+FILES=()
+HOOKS=(base udev modconf block filesystems fsck)
+COMPRESSION="gzip"
+MK
+  depmod -a "$KREL"
+  mkinitcpio -k "$KREL" -g "/boot/initrd.img-$KREL" >/tmp/mkinitcpio.log 2>&1 || {
+    echo "::error::mkinitcpio 失败"; tail -30 /tmp/mkinitcpio.log; exit 1; }
+  test -f "/boot/initrd.img-$KREL" || { echo "::error::mkinitcpio 没产出 initrd"; exit 1; }
+  echo "  ✓ initrd.img-$KREL  $(stat -c %s "/boot/initrd.img-$KREL") 字节"
+else
+  echo "  ::warning::按参数跳过 initramfs —— 此时 cmdline 不能用 root=UUID="
+fi
+CHROOT
+
+sudo cp /tmp/setup-chroot-arch.sh "$OUT/tmp/setup-chroot-arch.sh"
+sudo chroot "$OUT" /bin/bash -c \
+  "BOARD='$BOARD' KREL='$KREL' DISTRO='$DISTRO' WITH_INITRAMFS='$WITH_INITRAMFS' bash /tmp/setup-chroot-arch.sh"
+sudo rm -f "$OUT/tmp/setup-chroot-arch.sh"
+
+if sudo test -s "$OUT/etc/motd"; then
+  echo "::error::/etc/motd 不是空的"; exit 1
+fi
+echo "  ✓ MOTD 已清空"
+
+# chroot 里 systemctl enable 如果被 systemd 拒绝，上面那些 || true 会把它吞掉。
+# 这里用落盘的 wants 符号链接反查，确保关键单元真的设成了开机自启。
+for u in NetworkManager.service sshd.service usb-mode.service wifi-ap.service \
+         nginx.service usb-gadget.service resize-rootfs.service; do
+  sudo test -e "$OUT/etc/systemd/system/multi-user.target.wants/$u" || {
+    echo "::error::$u 没有设成开机自启（chroot 里 systemctl enable 失败？）"; exit 1; }
+done
+sudo test -e "$OUT/etc/systemd/system/sysinit.target.wants/systemd-timesyncd.service" || {
+  echo "::error::systemd-timesyncd.service 没有设成开机自启"; exit 1; }
+if ! sudo test -e "$OUT/etc/systemd/system/sockets.target.wants/cockpit.socket" \
+   && ! sudo test -e "$OUT/etc/systemd/system/multi-user.target.wants/cockpit.socket"; then
+  echo "::error::cockpit.socket 没有设成开机自启"; exit 1
+fi
+echo "  ✓ 关键单元开机自启已落盘"
+
+if [ "$WITH_INITRAMFS" = "true" ]; then
+  INITRD="$OUT/boot/initrd.img-$KREL"
+  sudo test -f "$INITRD" || { echo "::error::缺少 $INITRD"; exit 1; }
+  sudo head -c 2 "$INITRD" | od -An -tx1 | tr -d ' \n' | grep -q 1f8b || \
+    echo "::warning::initrd 不是 gzip 格式"
+fi
+
+# ---- 10. 清理 ----
+log "清理"
+sudo rm -rf "$OUT/var/cache/pacman/pkg/"* "$OUT/tmp/"* "$OUT/var/lib/pacman/sync/"* 2>/dev/null || true
+sudo truncate -s 0 "$OUT/etc/machine-id"
+# 用说明：Arch 首次装包需先 pacman -Sy（镜像里已清 sync 索引，省 ~10MB）
+echo "  （pacman 缓存与 sync 索引已清，设备上装包前先 pacman -Sy）"
+
+log "rootfs 就绪"
+sudo du -sh "$OUT" 2>/dev/null || true
