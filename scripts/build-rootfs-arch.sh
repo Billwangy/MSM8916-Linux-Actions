@@ -179,6 +179,9 @@ grep -q "$MIRROR" "$OUT/etc/pacman.d/mirrorlist" || {
   echo "::error::/etc/pacman.d/mirrorlist 不是 $MIRROR"; cat "$OUT/etc/pacman.d/mirrorlist"; exit 1; }
 
 # ---- 5. 装内核 / 固件 ----
+# ALARM tarball 自带 /etc/systemd/network/{eth,en}.network（networkd 的默认配置，行尾有 CR）；
+# 本项目用 NetworkManager + overlay 的网络配置，不需要它们，删掉（否则后面的 CR 校验会报错）
+sudo rm -f "$OUT/etc/systemd/network/eth.network" "$OUT/etc/systemd/network/en.network"
 log "安装内核到 rootfs"
 KREL=$(cat "$KERNEL_DIR/kernel-version.txt")
 sudo cp -f "$KERNEL_DIR/Image.gz" "$OUT/boot/Image.gz"
