@@ -651,15 +651,19 @@ echo "  ✓ MOTD 已清空"
 
 # chroot 里 systemctl enable 如果被 systemd 拒绝，上面那些 || true 会把它吞掉。
 # 这里用落盘的 wants 符号链接反查，确保关键单元真的设成了开机自启。
+# 注意：chroot 里 enable 建的软链指向绝对路径（/usr/lib/systemd/system/xxx.service），
+# 在宿主机上 test -e 会跟随软链去看宿主机路径——Arch 单元在 Ubuntu runner 上不存在 → 误判悬空。
+# 所以必须 test -L 只认链接本身（或宿主上确实存在的 -e 兼容普通文件）。
+has_link() { sudo test -L "$1" || sudo test -e "$1"; }
 for u in NetworkManager.service sshd.service usb-mode.service wifi-ap.service \
          nginx.service usb-gadget.service resize-rootfs.service; do
-  sudo test -e "$OUT/etc/systemd/system/multi-user.target.wants/$u" || {
+  has_link "$OUT/etc/systemd/system/multi-user.target.wants/$u" || {
     echo "::error::$u 没有设成开机自启（chroot 里 systemctl enable 失败？）"; exit 1; }
 done
-sudo test -e "$OUT/etc/systemd/system/sysinit.target.wants/systemd-timesyncd.service" || {
+has_link "$OUT/etc/systemd/system/sysinit.target.wants/systemd-timesyncd.service" || {
   echo "::error::systemd-timesyncd.service 没有设成开机自启"; exit 1; }
-if ! sudo test -e "$OUT/etc/systemd/system/sockets.target.wants/cockpit.socket" \
-   && ! sudo test -e "$OUT/etc/systemd/system/multi-user.target.wants/cockpit.socket"; then
+if ! has_link "$OUT/etc/systemd/system/sockets.target.wants/cockpit.socket" \
+   && ! has_link "$OUT/etc/systemd/system/multi-user.target.wants/cockpit.socket"; then
   echo "::error::cockpit.socket 没有设成开机自启"; exit 1
 fi
 echo "  ✓ 关键单元开机自启已落盘"
