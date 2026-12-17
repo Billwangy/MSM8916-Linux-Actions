@@ -106,9 +106,10 @@ sudo mkdir -p "$OUT/etc/pacman.d"
   done
 } | sudo tee "$OUT/etc/pacman.d/mirrorlist" >/dev/null
 sudo python3 - "$OUT/etc/pacman.conf" <<'PY'
-import sys
+import re, sys
 p = sys.argv[1]
 s = open(p, encoding='utf-8').read()
+orig = s
 if 'NoExtract' not in s:
     # 和 Debian 侧 dpkg path-exclude 等价：man/doc/info 不落盘。locale 保留（中文界面要用）
     add = ('NoExtract = usr/share/man/*\n'
@@ -116,8 +117,16 @@ if 'NoExtract' not in s:
            'NoExtract = usr/share/info/*\n')
     assert '[options]\n' in s
     s = s.replace('[options]\n', '[options]\n' + add, 1)
-    open(p, 'w', encoding='utf-8').write(s)
     print("  已给 pacman.conf 加 NoExtract（man/doc/info）")
+# chroot 下 /proc/mounts 里是宿主机路径（.../out/rootfs/var/cache/pacman/pkg），
+# CheckSpace 匹配不到 cachedir 的挂载点，会误报
+# "could not determine cachedir mount point ... not enough free disk space" 并中止安装
+s2 = re.sub(r'(?m)^CheckSpace\b', '#CheckSpace', s)
+if s2 != s:
+    s = s2
+    print("  已关闭 CheckSpace（chroot 内挂载点路径和 /proc/mounts 对不上）")
+if s != orig:
+    open(p, 'w', encoding='utf-8').write(s)
 PY
 
 log "初始化 pacman keyring（archlinuxarm）"
