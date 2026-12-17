@@ -623,7 +623,9 @@ echo "  ✓ 编辑器：$ed"
 log "校验 overlay 文件"
 cr_bad=0
 for f in $(find "$OUT/usr/local" "$OUT/etc/systemd" -type f 2>/dev/null); do
-    if grep -qU $'\r' "$f" 2>/dev/null; then
+    # $OUT/usr/local 里不全是文本：Glances 的 netifaces2 装了 .so（二进制天然含 0x0d）。
+    # -I（--binary-files=without-match）让 grep 跳过含 NUL 的二进制，只查文本文件。
+    if grep -qI $'\r' "$f" 2>/dev/null; then
         echo "::error::$f 含 CR（行尾必须是 LF）"; cr_bad=$((cr_bad+1))
     fi
 done
