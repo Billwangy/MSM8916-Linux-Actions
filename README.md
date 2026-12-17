@@ -1,6 +1,7 @@
 # MSM8916-Linux-Actions
 
-给**高通 msm8916（OpenStick 系列 4G 棒子）**构建 **Debian / Ubuntu 服务器版**镜像。
+给**高通 msm8916（OpenStick 系列 4G 棒子）**构建 **Debian / Ubuntu 服务器版**镜像；
+另有 **Arch Linux ARM** 实验支线（仅 `jz02v10`，见「Arch Linux ARM 支线」）。
 
 产物为 rootfs ext4 镜像 + 内核 boot 镜像，fastboot 直接刷；rootfs 是从发行版官方源
 bootstrap 的定制系统。
@@ -20,9 +21,33 @@ bootstrap 的定制系统。
 | --- | --- | --- |
 | Debian 13 | `trixie` | 当前 stable |
 | Ubuntu 26.04.1 LTS | `resolute` | LTS |
+| Arch Linux ARM | `rolling` | 滚动，仅 `jz02v10` 实验支线 |
 
 跟随上游稳定版的更新由 `Update_upstream_release` 工作流负责：探测到新版且所有 apt
 源就绪后，自动改 `config/distros.conf`。
+
+## Arch Linux ARM 支线
+
+主线（Debian / Ubuntu）之外另有一条 Arch Linux ARM（ALARM）支线，独立 workflow
+`Build_MSM8916_Arch` + `scripts/build-rootfs-arch.sh`，与主线互不影响。
+
+- **范围**：只支持 `jz02v10` 单机型，只跑原生 arm64 runner（`ubuntu-24.04-arm`），不提供 x86 / qemu。
+- **构建方式**：下载 ALARM 官方 aarch64 tarball → `pacman -Syu` 安装同一套软件 → 覆盖本仓库的
+  mainline 内核与 WCNSS 固件 → 铺 overlay（common + distro/arch）→ chroot 内配置 → 组装镜像。
+  Arch 是滚动发行版，每次构建拉当天最新包，**产物不可复现**。
+- **产物**：`rootfs-msm8916-arch-rolling-jz02v10.img.zst`、`boot-msm8916-arch-rolling-jz02v10.img`、
+  `.INFO.txt`、`.sha256`；发布到 Release 时 tag 为 `MSM8916-Arch-<run_number>`，标题
+  `MSM8916 Arch · Ninethree 构建 #<run_number>`（prerelease，与主线一致）。
+- **刷机与使用**：与主线相同（lk2nd + `fastboot flash rootfs` / `boot`）；账号密码、`svc`、
+  WiFi 热点、Cockpit、面板与预装服务沿用同一套 overlay。软件更新用 `pacman -Syu` 而不是
+  `apt update && apt upgrade`。
+- **已知差异 / 限制**：
+  - 4G 的 `rmtfs` / `qrtr-tools` 在 ALARM 仓库没有对应包，未安装（ModemManager 保留）；
+  - exFAT 挂载暂不支持（ALARM 只有 `exfatprogs`，本机内核无 exfat 模块）；
+  - `msm8916-backup` / `-restore` 在 Arch 上只备份文件，不还原包清单（apt 逻辑不生效）；
+  - 设备内 `msm8916-help` / 使用说明仍是 Debian / Ubuntu 文案；
+  - 仅 `jz02v10`，真机 fastboot 启动尚未验证。
+- 完整包映射与改造点见 [`docs/arch-linux-poc.md`](docs/arch-linux-poc.md)。
 
 ## 支持的机型
 
@@ -85,6 +110,8 @@ fastboot flash rootfs rootfs-msm8916-debian-trixie-jz02v10.img
 # 3) 重启约 30 秒，电脑上出现新网卡
 ssh root@192.168.100.1
 ```
+
+Arch 支线流程相同，把 rootfs 文件名换成 `rootfs-msm8916-arch-rolling-jz02v10.img.zst` 即可。
 
 引导层（lk1st / lk2nd）在 boot / aboot 分区，**重刷 rootfs 不会动到它**，
 刷完起不来还能再进 fastboot。`root=` 用文件系统 UUID，与分区号无关。
@@ -299,7 +326,7 @@ scp WCNSS_qcom_wlan_nv.bin root@192.168.100.1:/lib/firmware/wlan/prima/
 
 | 层 | 怎么升 | 要刷机 | 数据 |
 | --- | --- | --- | --- |
-| 用户态软件 | `apt update && apt upgrade` | 否 | 保留 |
+| 用户态软件 | `apt update && apt upgrade`（Arch：`pacman -Syu`） | 否 | 保留 |
 | 内核 + 设备树 | `fastboot flash boot boot-*.img` | 只刷 boot（约 19MB） | 保留 |
 | rootfs 大版本 | 重刷 rootfs 镜像 | 是 | 清空，先 `msm8916-backup` |
 
@@ -311,19 +338,22 @@ scp WCNSS_qcom_wlan_nv.bin root@192.168.100.1:/lib/firmware/wlan/prima/
 
 ## 构建
 
-Actions 页面上两个对称入口，输入相同（机型 / 内核系列 / 是否发布 / 构建机）：
+Actions 页面上两个对称入口（Debian / Ubuntu 输入相同：机型 / 内核系列 / 是否发布 / 构建机），
+外加一个 Arch 支线入口：
 
 | 入口 | 文件 | 说明 |
 | --- | --- | --- |
 | `Build_MSM8916_Debian` | `build-debian.yml` | 固定 distro=debian |
 | `Build_MSM8916_Ubuntu` | `build-ubuntu.yml` | 固定 distro=ubuntu |
+| `Build_MSM8916_Arch` | `build-arch.yml` | Arch Linux ARM 支线，固定 jz02v10；输入 内核系列 / 是否发布 |
 | `Update_upstream_release` | `update-upstream.yml` | 每周探测上游稳定版，不编译 |
 | `Build_bootloader` | `build-bootloader.yml` | 自建 lk1st / lk2nd，产物走 artifact，不发 Release |
 
-构建逻辑只有一份，在 `build-image.yml` 里（`workflow_call` 复用），两个入口不直接跑它。
+Debian / Ubuntu 的构建逻辑只有一份，在 `build-image.yml` 里（`workflow_call` 复用），两个入口不直接跑它；
+Arch 支线是独立的 `build-arch.yml` + `scripts/build-rootfs-arch.sh`，只复用了内核缓存与 `assemble-image.sh`。
 
-想同时出两个发行版就分别点两次，会并行跑。发布产物带 `Debian13` / `Ubuntu2604`
-前缀，如 `MSM8916-Debian13-37`、`MSM8916-Ubuntu2604-12`。
+想同时出 Debian 和 Ubuntu 就分别点两次，会并行跑。发布产物带 `Debian13` / `Ubuntu2604` / `Arch`
+前缀，如 `MSM8916-Debian13-37`、`MSM8916-Ubuntu2604-12`、`MSM8916-Arch-10`。
 
 内核只编一次、之后复用：`out/kernel` 按「内核版本 + defconfig + fragment + 机型表 +
 dts + 补丁 + 构建脚本」的哈希做 `actions/cache`，输入没变就**直接跳过编译**
@@ -345,6 +375,7 @@ dts + 补丁 + 构建脚本」的哈希做 `actions/cache`，输入没变就**�
 - **4G 用不了**：本机 aboot 屏蔽了 modem；换未屏蔽机型 + 自备基带固件，步骤见「4G / 插卡」
 - **USB 取电**：拔掉即断电，无电池，不能被 WOL 唤醒
 - **内存 464MB**：qBittorrent、FileBrowser、mihomo 别长期同时开；第三方面板（1Panel 约 100MB / CasaOS 约 190MB）一次只开一个
+- **Arch 支线（PoC）**：仅 `jz02v10`、未上真机验证；不支持 rmtfs/qrtr、exFAT；包为滚动版，构建不可复现
 
 ## 许可证
 

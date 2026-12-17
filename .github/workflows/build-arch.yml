@@ -1,10 +1,11 @@
 name: Build_MSM8916_Arch
 
-# Arch Linux ARM 支线（PoC）的独立入口。
-#   - 只验证 jz02v10 单机型，只上传 Actions artifact，不发布 Release
+# Arch Linux ARM 支线的独立入口。
+#   - 目前只支持 jz02v10 单机型（其余机型未适配）
 #   - 只跑原生 arm64 runner（ubuntu-24.04-arm），不支持 x86/qemu
 #   - 与 Debian / Ubuntu 主线完全隔离：独立 workflow + 独立 build-rootfs-arch.sh
 #   - kernel job 的缓存 key 与 build-image.yml 保持一致，可直接命中主线已编的内核
+#   - 默认发布到 Release，tag 为 MSM8916-Arch-<run_number>（upload=false 只出 artifact）
 #
 # 详细包映射与改造点见 docs/arch-linux-poc.md。
 on:
@@ -13,9 +14,13 @@ on:
       kver_major:
         description: '内核系列（mainline stable）'
         default: '6.18'
+      upload:
+        description: '发布到 Release'
+        type: boolean
+        default: true
 
 permissions:
-  contents: read
+  contents: write
   actions: write
 
 jobs:
@@ -171,3 +176,108 @@ jobs:
           path: out/image
           if-no-files-found: error
           compression-level: 0
+
+  publish:
+    needs: [image]
+    # 和主线同一条纪律：镜像全部成功才发版，残次品比没有更糟
+    if: needs.image.result == 'success' && inputs.upload
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      # 生成「本次更新」要读历史提交和旧 tag，默认浅克隆不行
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 取镜像
+        uses: actions/download-artifact@v4
+        with:
+          name: image-arch-rolling-jz02v10
+          path: artifacts
+
+      - name: 校验并汇总
+        id: pack
+        run: |
+          mkdir -p out
+          find artifacts -type f -print0 | while IFS= read -r -d '' f; do
+            b="out/$(basename "$f")"
+            [ -e "$b" ] || cp "$f" "$b"
+          done
+
+          # 镜像、校验和、说明三件套必须齐全
+          fail=0
+          for img in out/rootfs-*.img.zst; do
+            [ -f "$img" ] || continue
+            stem="$(basename "${img%.img.zst}")"; stem="${stem#rootfs-}"
+            [ -f "${img}.sha256" ]        || { echo "::error::$(basename "$img") 缺校验和";   fail=$((fail+1)); }
+            [ -f "out/${stem}.INFO.txt" ] || { echo "::error::${stem} 缺 INFO.txt";          fail=$((fail+1)); }
+            [ -f "out/boot-${stem}.img" ] || { echo "::error::${stem} 缺 boot.img";          fail=$((fail+1)); }
+          done
+          [ "$fail" -eq 0 ] || exit 1
+
+          for f in out/rootfs-*.img.zst out/boot-*.img; do
+            [ -f "$f" ] || continue
+            sz=$(stat -c %s "$f")
+            echo "  $(basename "$f")  $(numfmt --to=iec $sz)"
+            [ "$sz" -gt 1000000 ] || { echo "::error::$(basename "$f") 只有 $sz 字节，不像正常镜像"; exit 1; }
+          done
+
+          echo "count=$(ls out/*.img.zst | wc -l)" >> "$GITHUB_OUTPUT"
+          ( cd out && sha256sum *.img.zst *.INFO.txt $(ls boot-*.img 2>/dev/null) > ALL-SHA256SUMS )
+          cat out/ALL-SHA256SUMS
+
+      - name: 生成更新说明
+        run: |
+          cat > out/RELEASE-NOTES.md <<EOF
+          MSM8916 系列的 Arch Linux ARM（rolling）服务器镜像 · **Ninethree** 构建。
+
+          - 内核：mainline ${{ inputs.kver_major }}.x（kernel.org 官方源码 + 本仓库自维护的设备树）
+          - 发行版：Arch Linux ARM（rolling，构建时拉取当天最新包）
+          - 机型：jz02v10（Arch 支线当前仅支持该机型）
+          - 引导：lk2nd，\`root=\` 用文件系统 UUID，与分区号无关
+
+          > Arch 支线（PoC）与 Debian / Ubuntu 主线独立：4G 的 rmtfs / qrtr-tools、
+          > exFAT 挂载暂不支持；\`msm8916-backup/restore\` 的 apt 包清单在 Arch 上不生效。
+
+          ### 本次更新
+
+          EOF
+
+          PREV="$(git describe --tags --abbrev=0 --match 'MSM8916-Arch-*' 2>/dev/null || true)"
+          if [ -n "$PREV" ]; then
+            echo "> 对比 \`$PREV\` 以来的提交。" >> out/RELEASE-NOTES.md
+            RANGE="$PREV..HEAD"
+          else
+            echo "> 首个 Arch 版本，列出全部提交。" >> out/RELEASE-NOTES.md
+            RANGE="HEAD"
+          fi
+          echo >> out/RELEASE-NOTES.md
+
+          n=$(git log --no-merges --oneline "$RANGE" | wc -l)
+          if [ "$n" -eq 0 ]; then
+            echo "- 无代码变更（本次是同一提交的重跑构建）" >> out/RELEASE-NOTES.md
+          else
+            git log --no-merges --pretty=format:'- %s' --max-count=40 "$RANGE" >> out/RELEASE-NOTES.md
+            echo >> out/RELEASE-NOTES.md
+          fi
+
+          cat >> out/RELEASE-NOTES.md <<EOF
+
+          每个镜像都配了 \`.sha256\` 和 \`.INFO.txt\`（含刷机步骤和默认账号）。
+          EOF
+
+          echo "== RELEASE-NOTES.md =="
+          cat out/RELEASE-NOTES.md
+
+      - name: 发布
+        if: steps.pack.outputs.count != '0'
+        uses: ncipollo/release-action@339a81892b84b4eeb0f6e744e4574d79d0d9b8dd  # v1.21.0
+        with:
+          tag: MSM8916-Arch-${{ github.run_number }}
+          # 整串要加引号，否则 " #" 之后会被 YAML 当成注释
+          name: "MSM8916 Arch · Ninethree 构建 #${{ github.run_number }}"
+          bodyFile: out/RELEASE-NOTES.md
+          artifacts: out/**/*
+          artifactErrorsFailBuild: true
+          draft: false
+          prerelease: true

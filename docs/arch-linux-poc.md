@@ -1,8 +1,8 @@
 # Arch Linux ARM 支线（PoC）：包映射与改造点清单
 
-> 状态：PoC 进行中。范围限定为 **jz02v10 单机型**、**只出 artifact（不发布 Release）**、
-> **只支持原生 arm64 runner**。主线 Debian / Ubuntu 的构建入口与 rootfs 脚本保持原样；
-> 本支线新增独立文件，只对两处共用文件做向后兼容的增量修改（见「对主线的增量改动」）。
+> 状态：PoC 已打通构建并接入 Release 发布（tag `MSM8916-Arch-<run_number>`）。范围限定为
+> **jz02v10 单机型**、**只支持原生 arm64 runner**。主线 Debian / Ubuntu 的构建入口与 rootfs
+> 脚本保持原样；本支线新增独立文件，只对两处共用文件做向后兼容的增量修改（见「对主线的增量改动」）。
 
 ## 1. 事实基线
 
@@ -87,7 +87,7 @@
 | 4G/rmtfs | 启用 rmtfs | 无 rmtfs 包，`systemctl enable` 容错跳过；ModemManager 保留 | 已知差异 |
 | 备份恢复 | `dpkg --get-selections` / apt 还原 | 共用脚本在 Arch 上自动退化为「只备份文件，不还原包列表」；文档注明 | 已知限制 |
 | 文档/help | 写 Debian/Ubuntu 命令（apt 等） | 使用说明仍是主线内容；PoC 在本文档写 Arch 差异，不改共用使用说明 | 已知限制 |
-| 工作流 | `build-debian.yml` / `build-ubuntu.yml` 走 `build-image.yml` | 新增独立 `build-arch.yml`（复用同一 kernel cache key；image 只出 artifact，不发布） | 已实现 |
+| 工作流 | `build-debian.yml` / `build-ubuntu.yml` 走 `build-image.yml` | 新增独立 `build-arch.yml`（复用同一 kernel cache key；`publish` job 发布到 Release，tag `MSM8916-Arch-<run_number>`，`upload` 输入可关） | 已实现 |
 | 镜像说明 | `assemble-image.sh` 默认写 Debian | 给 `assemble-image.sh` 加 `arch` 分支（OS/Label/Docker 文案），Debian/Ubuntu 分支保持原样 | 已实现 |
 
 ## 4. 对主线的增量改动（必须保持 Debian/Ubuntu 行为不变）
@@ -121,7 +121,7 @@
 验收状态（2026-12-17）：`Build_MSM8916_Arch #7`（run 50003001193）与 `#8`（run 50003580054，提交 `5b611d6`）成功。
 artifact `image-arch-rolling-jz02v10`（约 694MB，zip）：`rootfs-...img.zst` 642MB、`boot-...img` 22.2MB
 （kernel 8.26MB 含 dtb + ramdisk 13.9MB）、`INFO.txt`、sha256；rootfs 2.5GB；pacman 装 279 包。
-真机（fastboot flash 后启动）尚未验证。
+`publish` job 已接入 Release（tag `MSM8916-Arch-<run_number>`）；真机（fastboot flash 后启动）尚未验证。
 
 已知限制（PoC 阶段接受）：
 
@@ -129,4 +129,4 @@ artifact `image-arch-rolling-jz02v10`（约 694MB，zip）：`rootfs-...img.zst`
 - Arch 为滚动发行版，每次构建拉当天最新包，构建结果不可复现；未实机验证。
 - 4G 的 `rmtfs`/`qrtr-tools`、exFAT 挂载暂不支持；`msm8916-backup/restore` 的 apt 包清单在 Arch 上不生效。
 - 使用说明/MOTD/help 仍沿用主线内容（apt 命令等），后续再按发行版分叉文档。
-- 不发布 Release（`publish` job 未接入），只上传 Actions artifact。
+- Release 产物命名与主线一致为 prerelease；`upload=false` 时只上传 artifact 不发布。
