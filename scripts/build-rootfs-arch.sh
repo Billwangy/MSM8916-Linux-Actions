@@ -430,6 +430,51 @@ cat > /tmp/setup-chroot-arch.sh <<'CHROOT'
 set -e
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
+# chroot 里 systemctl enable 可能被 systemd 拒绝，原来的 `|| true` 会把错误吞掉。
+# 这里失败时把真实错误打出来，并按单元 [Install] 的 WantedBy/RequiredBy 手工建软链兜底。
+enable_unit() {
+  local u="$1" f="" t targets ok=0 err=""
+  if systemctl enable "$u" >/dev/null 2>&1; then return 0; fi
+  err=$(systemctl enable "$u" 2>&1 | tr '\n' ' ' | cut -c1-200)
+  for p in "/etc/systemd/system/$u" "/usr/lib/systemd/system/$u" "/lib/systemd/system/$u"; do
+    [ -f "$p" ] && { f="$p"; break; }
+  done
+  if [ -z "$f" ] && [ "${u#*@}" != "$u" ]; then
+    tpl="${u%%@*}@.service"
+    for p in "/etc/systemd/system/$tpl" "/usr/lib/systemd/system/$tpl" "/lib/systemd/system/$tpl"; do
+      [ -f "$p" ] && { f="$p"; break; }
+    done
+  fi
+  if [ -n "$f" ]; then
+    targets=$(awk '/^\[/{sec=$0;next} sec=="[Install]" && /^(WantedBy|RequiredBy)=/{sub(/^[^=]*=/,"");print}' "$f")
+    for t in $targets; do
+      mkdir -p "/etc/systemd/system/$t.wants"
+      ln -sfn "$f" "/etc/systemd/system/$t.wants/$u"
+      ok=1
+    done
+  fi
+  if [ "$ok" = 1 ]; then
+    echo "  ::warning::systemctl enable $u 失败（$err）→ 已按 [Install] 手工建软链"
+    return 0
+  fi
+  echo "  ::warning::systemctl enable $u 失败（$err）"
+  return 1
+}
+disable_unit() {
+  local u
+  for u in "$@"; do
+    if ! systemctl disable "$u" >/dev/null 2>&1; then
+      find /etc/systemd/system -type l -name "$u" -delete 2>/dev/null || true
+    fi
+  done
+  return 0
+}
+mask_unit() {
+  systemctl mask "$1" >/dev/null 2>&1 && return 0
+  ln -sfn /dev/null "/etc/systemd/system/$1"
+  return 0
+}
+
 echo "$BOARD" > /etc/hostname
 printf '127.0.0.1\tlocalhost\n127.0.1.1\t%s\n' "$BOARD" > /etc/hosts
 
@@ -447,30 +492,30 @@ getent group docker >/dev/null || groupadd -r docker
 # SSH（Arch 单元名是 sshd.service）
 mkdir -p /etc/ssh/sshd_config.d
 printf 'PasswordAuthentication yes\nPermitRootLogin yes\n' > /etc/ssh/sshd_config.d/10-defaults.conf
-systemctl enable sshd.service >/dev/null 2>&1 || true
+enable_unit sshd.service || true
 
-systemctl disable NetworkManager-wait-online.service >/dev/null 2>&1 || true
+disable_unit NetworkManager-wait-online.service
 
 # 基础服务（与主线一致；个别单元在 Arch 上不存在时容错）
-systemctl enable usb-mode.service >/dev/null 2>&1 || true
-systemctl enable wifi-ap.service >/dev/null 2>&1 || true
-systemctl enable led-wlan.service >/dev/null 2>&1 || true
+enable_unit usb-mode.service || true
+enable_unit wifi-ap.service || true
+enable_unit led-wlan.service || true
 chmod 600 /etc/wifi-relay.conf >/dev/null 2>&1 || true
-systemctl disable hostapd.service >/dev/null 2>&1 || true
-systemctl enable hotspot-nat.service >/dev/null 2>&1 || true
-systemctl disable fn-knock.service >/dev/null 2>&1 || true
-systemctl disable docker.service docker.socket containerd.service >/dev/null 2>&1 || true
-systemctl enable cockpit.socket >/dev/null 2>&1 || true
-systemctl enable ModemManager.service >/dev/null 2>&1 || true
-systemctl enable rmtfs.service >/dev/null 2>&1 || true
-systemctl enable resize-rootfs.service >/dev/null 2>&1 || true
-systemctl enable systemd-timesyncd.service >/dev/null 2>&1 || true
-systemctl enable usb-gadget.service >/dev/null 2>&1 || true
-systemctl enable NetworkManager.service >/dev/null 2>&1 || true
-systemctl disable systemd-networkd.service >/dev/null 2>&1 || true
-systemctl enable getty@ttyMSM0.service >/dev/null 2>&1 || true
-systemctl enable getty@ttyGS0.service >/dev/null 2>&1 || true
-systemctl mask serial-getty@ttyMSM0.service >/dev/null 2>&1 || true
+disable_unit hostapd.service
+enable_unit hotspot-nat.service || true
+disable_unit fn-knock.service
+disable_unit docker.service docker.socket containerd.service
+enable_unit cockpit.socket || true
+enable_unit ModemManager.service || true
+enable_unit rmtfs.service || true
+enable_unit resize-rootfs.service || true
+enable_unit systemd-timesyncd.service || true
+enable_unit usb-gadget.service || true
+enable_unit NetworkManager.service || true
+disable_unit systemd-networkd.service
+enable_unit getty@ttyMSM0.service || true
+enable_unit getty@ttyGS0.service || true
+mask_unit serial-getty@ttyMSM0.service
 
 # 一体化服务账号与目录
 NOLOGIN=/usr/bin/nologin
@@ -501,12 +546,12 @@ for s in typecho ariang; do
   ln -sf "/etc/nginx/sites-available/$s.conf" "/etc/nginx/sites-enabled/$s.conf"
 done
 nginx -t >/tmp/nginx-t.log 2>&1 || { echo "::error::nginx 配置有误"; cat /tmp/nginx-t.log; exit 1; }
-systemctl enable nginx.service >/dev/null 2>&1 || true
+enable_unit nginx.service || true
 
-systemctl enable plocate-updatedb.timer >/dev/null 2>&1 || true
-systemctl disable php-fpm.service >/dev/null 2>&1 || true
-systemctl disable smb.service nmb.service samba-bgqd.service >/dev/null 2>&1 || true
-systemctl disable glances.service >/dev/null 2>&1 || true
+enable_unit plocate-updatedb.timer || true
+disable_unit php-fpm.service
+disable_unit smb.service nmb.service samba-bgqd.service
+disable_unit glances.service
 # 4.5.9 默认已经是公网查询开启；这里保留 sed 兼容旧配置
 sed -i '/^\[ip\]/,/^\[/{s/^public_disabled=True/public_disabled=False/}' /etc/glances/glances.conf 2>/dev/null || true
 
@@ -540,10 +585,15 @@ mkdir -p /etc/sysctl.d
 printf 'vm.swappiness=100\n' > /etc/sysctl.d/99-zram.conf
 
 # 语言与时区（Arch 用 /etc/locale.conf）
-sed -i 's/^# *zh_CN.UTF-8 UTF-8/zh_CN.UTF-8 UTF-8/' /etc/locale.gen
-sed -i 's/^# *en_US.UTF-8 UTF-8/en_US.UTF-8 UTF-8/' /etc/locale.gen
-locale-gen >/dev/null 2>&1 || true
-[ -e /usr/lib/locale/zh_CN.utf8 ] || echo "  ::warning::zh_CN.UTF-8 locale 未生成"
+# 新版 Arch glibc 已移除 locale-gen / /etc/locale.gen（或改为可选）；有就调，没有就直接 localedef
+if [ -f /etc/locale.gen ]; then
+  sed -i 's/^# *zh_CN.UTF-8 UTF-8/zh_CN.UTF-8 UTF-8/' /etc/locale.gen 2>/dev/null || true
+  sed -i 's/^# *en_US.UTF-8 UTF-8/en_US.UTF-8 UTF-8/' /etc/locale.gen 2>/dev/null || true
+  command -v locale-gen >/dev/null 2>&1 && locale-gen >/dev/null 2>&1 || true
+fi
+[ -d /usr/lib/locale/zh_CN.utf8 ] || \
+  localedef -i zh_CN -f UTF-8 /usr/lib/locale/zh_CN.utf8 >/dev/null 2>&1 || true
+[ -d /usr/lib/locale/zh_CN.utf8 ] || echo "  ::warning::zh_CN.UTF-8 locale 未生成"
 printf 'LANG=zh_CN.UTF-8\n' > /etc/locale.conf
 if [ -e /usr/share/zoneinfo/Asia/Shanghai ]; then
   ln -sf /usr/share/zoneinfo/Asia/Shanghai /etc/localtime
@@ -562,7 +612,7 @@ ISSUE
 : > /etc/motd
 
 rm -f /etc/issue.d/cockpit.issue
-systemctl mask cockpit-issue.service >/dev/null 2>&1 || true
+mask_unit cockpit-issue.service
 
 # /etc/os-release 在 Arch 是指向 ../usr/lib/os-release 的软链，追加会穿透过去
 grep -q '^BUILD_BY=' /etc/os-release 2>/dev/null || echo 'BUILD_BY="Ninethree"' >> /etc/os-release
