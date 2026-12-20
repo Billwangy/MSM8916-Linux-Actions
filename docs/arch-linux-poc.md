@@ -37,6 +37,8 @@
 | network-manager | networkmanager | 单元/配置路径一致 |
 | dnsmasq-base / wpasupplicant / iw / wireless-regdb / hostapd | dnsmasq / wpa_supplicant / iw / wireless-regdb / hostapd | |
 | fastfetch / curl / wget / rsync / htop | ✓ | |
+| btop / cmatrix | btop / cmatrix | Debian main、Ubuntu universe 与 Arch extra 都有同名包 |
+| yazi（文件管理器） | —（静态包） | 三个发行版源里都没有；两条支线统一从 GitHub 拉 `v26.9.1` 的 `aarch64-unknown-linux-musl` 静态包，装到 `/usr/local/bin/{yazi,ya}` |
 | modemmanager | modemmanager | |
 | libqmi-utils / libmbim-utils | libqmi / libmbim | 工具可能少于 Debian 的 -utils 包 |
 | rmtfs / qrtr-tools | — | ALARM core/extra 没有对应包；4G 相关服务跳过 |

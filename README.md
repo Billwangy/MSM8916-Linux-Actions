@@ -13,6 +13,7 @@ bootstrap 的定制系统。
 - WiFi 热点 + NAT，客户端可直接上网
 - Docker（三个国内加速）、Cockpit 中文面板、DPanel 容器面板
 - 12 个常用服务预装，默认不自启，`svc up <名字>` 开
+- 命令行工具：`btop`、`yazi`（文件管理器）、`cmatrix`，另有 `vim-tiny`、`tmux`、`htop`、`ncdu` 等
 - 磁盘自动扩容、zram 交换、外接存储自动挂载
 
 ## 目标发行版

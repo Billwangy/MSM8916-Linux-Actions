@@ -111,9 +111,11 @@ PKGS="$PKGS,samba,samba-common-bin,aria2,qbittorrent-nox,syncthing,nginx,php-fpm
 # nftables 只给可选的 fw 防火墙用（默认关闭）；etherwake 是网络唤醒的发包工具
 PKGS="$PKGS,nftables,etherwake"
 # 命令行日常工具：编辑器（nano 在主列表里）、多窗口、文件类型识别、目录树、压缩包
+# btop（资源监控）与 cmatrix（代码雨）在 Debian main / Ubuntu universe 都有；
+# yazi 两个发行版仓库都没有，走 3.9 节的 GitHub aarch64-musl 静态包。
 # 用 vim-tiny 而不是 vim：完整 vim 要拉 vim-runtime（38MB），而这机器上
 # 就是改改配置文件、看看日志，tiny 够用（命令兼容，只是没有语法高亮和插件）。
-PKGS="$PKGS,vim-tiny,tmux,file,tree,zip,ncdu,zstd"
+PKGS="$PKGS,vim-tiny,tmux,file,tree,zip,ncdu,zstd,btop,cmatrix"
 # 外接存储：本机内核只编了 ext4/vfat/f2fs，没有 exfat、ntfs3 模块，
 # 所以 exfat 与 NTFS 必须装用户态驱动；plocate 给「文件搜索」页做全盘索引。
 PKGS="$PKGS,exfat-fuse,ntfs-3g,plocate"
@@ -384,6 +386,7 @@ fetch "$GB/gtsteffaniak/filebrowser/releases/download/v2.1.0-stable/linux-arm64-
 fetch "$GB/mayswind/AriaNg/releases/download/1.3.15/AriaNg-1.3.15.zip" "$svc_tmp/ariang.zip"
 fetch "$GB/Zephyruso/zashboard/releases/download/v3.30.0/dist-no-fonts.zip" "$svc_tmp/zashboard.zip"
 fetch "$GB/typecho/typecho/releases/download/v1.3.0/typecho.zip" "$svc_tmp/typecho.zip"
+fetch "$GB/sxyazi/yazi/releases/download/v26.9.1/yazi-aarch64-unknown-linux-musl.zip" "$svc_tmp/yazi.zip"
 
 # 上游 tar 包的内层目录名不稳定：dufs 是 `tar -czf x.tar.gz *`（二进制直接在根），
 # frp 是 `frp_0.72.0_linux_arm64/`，改版本号就变。所以一律 find 定位，不写死路径。
@@ -471,6 +474,16 @@ else
     tc_src=$(dirname "$(find "$svc_tmp/typecho" -maxdepth 2 -name index.php | head -1)")
 fi
 sudo cp -a "$tc_src/." "$OUT/srv/typecho/"
+# yazi（终端文件管理器，官方 aarch64-musl 静态包；Debian/Ubuntu 源里没有）
+# 解出来的 zip 里自带一层 yazi-aarch64-unknown-linux-musl/，用 find 不写死路径。
+sudo mkdir -p "$OUT/usr/local/bin"
+mkdir -p "$svc_tmp/yazi"
+unzip -q -o "$svc_tmp/yazi.zip" -d "$svc_tmp/yazi"
+yazi_bin=$(find "$svc_tmp/yazi" -maxdepth 3 -type f -name yazi | head -1)
+ya_bin=$(find "$svc_tmp/yazi" -maxdepth 3 -type f -name ya | head -1)
+[ -n "$yazi_bin" ] && [ -n "$ya_bin" ] || { echo "::error::yazi 压缩包里找不到 yazi / ya"; exit 1; }
+sudo install -m 755 "$yazi_bin" "$OUT/usr/local/bin/yazi"
+sudo install -m 755 "$ya_bin" "$OUT/usr/local/bin/ya"
 
 # 真的能跑才算数：静态二进制的架构不对（比如下成 amd64）也要能跑起来才暴露。
 # ELF 的 e_machine 在偏移 18，aarch64 = 0xB7。
@@ -482,12 +495,16 @@ chk_arch() {
     [ "$mag" = "7f454c46" ] || { echo "::error::${f#$OUT/} 不是 ELF"; exit 1; }
     [ "$mach" = "b700" ] || { echo "::error::${f#$OUT/} 不是 aarch64（e_machine=$mach，amd64 是 3e00）"; exit 1; }
 }
-for b in opt/dufs/dufs opt/cloudflared/cloudflared opt/frp/frpc opt/mihomo/mihomo opt/filebrowser/filebrowser; do
+for b in opt/dufs/dufs opt/cloudflared/cloudflared opt/frp/frpc opt/mihomo/mihomo opt/filebrowser/filebrowser \
+         usr/local/bin/yazi usr/local/bin/ya; do
     chk_arch "$OUT/$b"
+done
+for b in usr/bin/btop usr/bin/cmatrix; do
+    sudo test -x "$OUT/$b" || { echo "::error::rootfs 里缺 $b（btop/cmatrix 没装上？）"; exit 1; }
 done
 [ -f "$OUT/opt/ariang/index.html" ] || { echo "::error::AriaNg 静态页缺失"; exit 1; }
 [ -f "$OUT/srv/typecho/index.php" ] || { echo "::error::Typecho 程序缺失"; exit 1; }
-echo "  ✓ dufs / cloudflared / frp / mihomo / filebrowser / AriaNg / Zashboard / typecho"
+echo "  ✓ dufs / cloudflared / frp / mihomo / filebrowser / AriaNg / Zashboard / typecho / yazi"
 
 # ---- 3.9b Glances Web UI 静态文件 ----
 # Debian 系为了 DFSG 把编译好的 Vue 前端（glances/outputs/static/public）从 deb 包里

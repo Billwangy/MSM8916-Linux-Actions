@@ -281,6 +281,9 @@ exfat 与 NTFS 走用户态驱动（exfat-fuse / ntfs-3g）——本机内核没
   tmux                      多窗口/断线不丢会话
   file tree zip ncdu       文件类型、目录树、打压缩包、磁盘占用排行
   htop ss iw iptables      进程、端口、无线、防火墙排查
+  btop                      彩色资源监控（CPU/内存/磁盘/网络/进程）
+  yazi (ya)                 终端文件管理器，支持预览/搜索/批量操作
+  cmatrix                   终端代码雨（纯观赏）
 
 登录提示（MOTD）是空的：内容都搬到 msm8916-help 里了。
 Cockpit 那行动态的 "Web console: ..." 也已去掉（不是通用内容）。

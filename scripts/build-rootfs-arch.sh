@@ -157,7 +157,7 @@ PKGS_ARCH="
   nginx php php-fpm php-gd
   samba aria2 qbittorrent-nox syncthing
   nftables iptables wol
-  vim tmux file tree zip unzip ncdu ntfs-3g plocate
+  vim tmux file tree zip unzip ncdu ntfs-3g plocate btop cmatrix
   glances python-jinja
   curl wget rsync htop fastfetch
 "
@@ -167,7 +167,8 @@ sudo chroot "$OUT" /bin/bash -c "export LC_ALL=C; pacman -Syu --noconfirm --need
 
 # 安装完整性断言：缺一个关键二进制就早退，别拖到 chroot 配置阶段
 for f in usr/bin/pacman usr/bin/systemctl usr/bin/nginx usr/bin/php-fpm usr/bin/glances \
-         usr/lib/cockpit/cockpit-ws usr/bin/dockerd usr/bin/smbd usr/bin/aria2c usr/bin/sshd; do
+         usr/lib/cockpit/cockpit-ws usr/bin/dockerd usr/bin/smbd usr/bin/aria2c usr/bin/sshd \
+         usr/bin/btop usr/bin/cmatrix; do
   sudo test -x "$OUT/$f" || { echo "::error::rootfs 里缺 $f"; exit 1; }
 done
 echo "  ✓ 关键可执行文件齐全"
@@ -230,6 +231,7 @@ fetch "$GB/gtsteffaniak/filebrowser/releases/download/v2.1.0-stable/linux-arm64-
 fetch "$GB/mayswind/AriaNg/releases/download/1.3.15/AriaNg-1.3.15.zip" "$svc_tmp/ariang.zip"
 fetch "$GB/Zephyruso/zashboard/releases/download/v3.30.0/dist-no-fonts.zip" "$svc_tmp/zashboard.zip"
 fetch "$GB/typecho/typecho/releases/download/v1.3.0/typecho.zip" "$svc_tmp/typecho.zip"
+fetch "$GB/sxyazi/yazi/releases/download/v26.9.1/yazi-aarch64-unknown-linux-musl.zip" "$svc_tmp/yazi.zip"
 
 untar_pick() {
   d="$svc_tmp/x.$$"; mkdir -p "$d"
@@ -294,6 +296,15 @@ else
   tc_src=$(dirname "$(find "$svc_tmp/typecho" -maxdepth 2 -name index.php | head -1)")
 fi
 sudo cp -a "$tc_src/." "$OUT/srv/typecho/"
+# yazi（终端文件管理器，官方 aarch64-musl 静态包；ALARM 仓库里没有 yazi）
+sudo mkdir -p "$OUT/usr/local/bin"
+mkdir -p "$svc_tmp/yazi"
+unzip -q -o "$svc_tmp/yazi.zip" -d "$svc_tmp/yazi"
+yazi_bin=$(find "$svc_tmp/yazi" -maxdepth 3 -type f -name yazi | head -1)
+ya_bin=$(find "$svc_tmp/yazi" -maxdepth 3 -type f -name ya | head -1)
+[ -n "$yazi_bin" ] && [ -n "$ya_bin" ] || { echo "::error::yazi 压缩包里找不到 yazi / ya"; exit 1; }
+sudo install -m 755 "$yazi_bin" "$OUT/usr/local/bin/yazi"
+sudo install -m 755 "$ya_bin" "$OUT/usr/local/bin/ya"
 
 chk_arch() {
   f="$1"
@@ -303,12 +314,13 @@ chk_arch() {
   [ "$mag" = "7f454c46" ] || { echo "::error::${f#$OUT/} 不是 ELF"; exit 1; }
   [ "$mach" = "b700" ] || { echo "::error::${f#$OUT/} 不是 aarch64（e_machine=$mach）"; exit 1; }
 }
-for b in opt/dufs/dufs opt/cloudflared/cloudflared opt/frp/frpc opt/mihomo/mihomo opt/filebrowser/filebrowser; do
+for b in opt/dufs/dufs opt/cloudflared/cloudflared opt/frp/frpc opt/mihomo/mihomo opt/filebrowser/filebrowser \
+         usr/local/bin/yazi usr/local/bin/ya; do
   chk_arch "$OUT/$b"
 done
 [ -f "$OUT/opt/ariang/index.html" ] || { echo "::error::AriaNg 缺 index.html"; exit 1; }
 [ -f "$OUT/srv/typecho/index.php" ] || { echo "::error::Typecho 缺 index.php"; exit 1; }
-echo "  ✓ dufs / cloudflared / frp / mihomo / filebrowser / AriaNg / Zashboard / typecho"
+echo "  ✓ dufs / cloudflared / frp / mihomo / filebrowser / AriaNg / Zashboard / typecho / yazi"
 
 # SimAdmin
 log "安装 SimAdmin"
