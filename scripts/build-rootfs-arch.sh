@@ -427,6 +427,10 @@ fi
 if ! want cockpit; then
   sudo rm -rf "$OUT/usr/share/cockpit" "$OUT/etc/systemd/system/cockpit.socket.d"
 fi
+# bluez 的 ConfigurationDirectoryMode=555；overlay 拷出来默认 755，启动会报权限不匹配告警
+if [ -d "$OUT/etc/bluetooth" ]; then
+  sudo chmod 555 "$OUT/etc/bluetooth"
+fi
 
 # ---- 8.2 可执行位 / 基础断言 ----
 sudo chmod 755 "$OUT"/usr/local/bin/* "$OUT"/usr/local/sbin/* 2>/dev/null || true
