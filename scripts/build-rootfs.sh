@@ -1237,7 +1237,7 @@ fi
 # ---- 6. 清理 ----
 log "清理"
 sudo rm -f "$OUT/usr/bin/qemu-aarch64-static"
-sudo rm -rf "$OUT/var/cache/apt/archives/"*.deb "$OUT/tmp/"* "$OUT/var/lib/apt/lists/"*
+sudo rm -rf "$OUT/var/cache/apt/archives/"*.deb "$OUT/var/cache/apt/"*.bin "$OUT/tmp/"* "$OUT/var/lib/apt/lists/"*
 # machine-id 必须清掉，否则同一镜像刷到多台设备会 ID 冲突
 sudo truncate -s 0 "$OUT/etc/machine-id"
 

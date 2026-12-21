@@ -64,14 +64,16 @@ if grep -q " $ROOTFS/" /proc/mounts; then
 fi
 
 # ---- 3. 算镜像大小 ----
-# 留 15% 余量 + 64 MB 给 ext4 的日志和元数据；太小会在首次启动写盘时出错
+# 留 8% 余量 + 32 MB 给 ext4 的 inode 表 / 日志 / 元数据（约 50~80 MB）。
+# 首次启动 resize-rootfs 会把分区和文件系统扩到整卡，初始镜像不必留太多空位；
+# 之前 15% + 64 MB 会把 1.1G 内容撑成 1.4G。
 BYTES=$(sudo du -sb --exclude=proc --exclude=sys --exclude=dev "$ROOTFS" 2>/dev/null | cut -f1)
 if [ -z "$BYTES" ]; then
   echo "::error::算不出 rootfs 大小"
   exit 1
 fi
 BLOCKS=$(( BYTES / 4096 ))
-BLOCKS=$(( BLOCKS + BLOCKS * 15 / 100 + 16384 ))
+BLOCKS=$(( BLOCKS + BLOCKS * 8 / 100 + 8192 ))
 # 命名成 rootfs-/boot- 一对，产物列表里一眼能看出哪个刷哪里
 IMG="$OUT/rootfs-${NAME}.img"
 log "rootfs $(numfmt --to=iec "$BYTES") → 镜像 $(( BLOCKS * 4096 / 1048576 )) MB"
