@@ -1,0 +1,32 @@
+#!/bin/sh
+# bluetooth-mode —— 蓝牙开关（镜像默认关闭；板载 WCN3620 + 外接 USB 适配器）
+#   bluetooth-mode on|off|status
+set -eu
+UNIT=bluetooth.service
+case "${1:-status}" in
+    on)
+        command -v bluetoothctl >/dev/null 2>&1 || { echo "bluez 未安装" >&2; exit 1; }
+        systemctl enable --now "$UNIT"
+        i=0
+        while [ "$i" -lt 10 ]; do
+            bluetoothctl list 2>/dev/null | grep -q Controller && break
+            sleep 1; i=$((i + 1))
+        done
+        echo "蓝牙已开启（开机自启，断电重启后保持）"
+        bluetoothctl list 2>/dev/null || true
+        echo "用法：bluetoothctl（scan on / pair / connect / trust）"
+        ;;
+    off)
+        systemctl disable --now "$UNIT" 2>/dev/null || true
+        echo "蓝牙已关闭（并取消开机自启）"
+        ;;
+    status | "")
+        if systemctl is-active --quiet "$UNIT" 2>/dev/null; then echo "蓝牙：运行中"; else echo "蓝牙：已停止（默认）"; fi
+        printf '开机自启：%s\n' "$(systemctl is-enabled "$UNIT" 2>/dev/null || true)"
+        if systemctl is-active --quiet "$UNIT" 2>/dev/null; then
+            bluetoothctl list 2>/dev/null | grep Controller || true
+        fi
+        ;;
+    *)
+        echo "用法: bluetooth-mode [status|on|off]" >&2; exit 1 ;;
+esac

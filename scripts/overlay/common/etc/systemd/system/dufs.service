@@ -8,6 +8,7 @@
 # `svc down dufs` 取消。构建时不 enable，所以默认关。
 # 账号密码写死在下面（admin / 12345678），记得改。
 [Unit]
+ConditionPathExists=/opt/dufs/dufs
 Description=dufs file server (HTTP + WebDAV) on 5050
 Documentation=https://github.com/sigoden/dufs
 After=network.target

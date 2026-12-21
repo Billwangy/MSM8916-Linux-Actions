@@ -1,6 +1,5 @@
 [Unit]
 Description=WiFi relay: keep the hotspot while joining an upstream router
-Documentation=file:///usr/share/doc/msm8916/使用说明.md
 # 顺序：热点先起（wifi-ap），再让守护去建上游接口。
 # 用 Wants 不用 Requires：热点起不来时这个单元也别被判成失败。
 After=wifi-ap.service NetworkManager.service

@@ -5,6 +5,7 @@
 # 界面中文（包内自带 webui_zh_CN）。
 # 有 [Install]：`svc up qbittorrent` 会顺带 enable，断电重启后仍启动。
 [Unit]
+ConditionPathExists=/usr/bin/qbittorrent-nox
 Description=qBittorrent-nox (WebUI on 8082)
 Documentation=https://www.qbittorrent.org/
 After=network.target

@@ -8,6 +8,7 @@
 # 依赖：ModemManager（读卡/搜网）、NetworkManager（拨号）、qmicli/mbimcli（兜底）。
 # 本机 aboot 屏蔽了 modem，起来也只能看到系统状态页；换未屏蔽的机器才用得上蜂窝功能。
 [Unit]
+ConditionPathExists=/opt/simadmin/simadmin
 Description=SimAdmin (SIM/eSIM & cellular management, port 3000)
 Documentation=https://github.com/3899/SimAdmin
 After=network.target ModemManager.service

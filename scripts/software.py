@@ -4,7 +4,7 @@
 用法示例：
   software.py --distro debian --selection default --shell
   software.py --distro arch --selection all --shell
-  software.py --distro ubuntu --selection default,docker,samba --shell
+  software.py --distro ubuntu --selection default,cockpit,samba --shell
   software.py --distro debian --markdown
   software.py --check
 

@@ -14,6 +14,7 @@
 #
 # 有 [Install]：`svc up filebrowser` 会顺带 enable，断电重启后仍启动。
 [Unit]
+ConditionPathExists=/opt/filebrowser/filebrowser
 Description=FileBrowser Quantum (web file manager on 8081)
 Documentation=https://github.com/gtsteffaniak/filebrowser
 After=network.target

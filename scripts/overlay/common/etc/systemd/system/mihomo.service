@@ -7,6 +7,7 @@
 # 配置在 /etc/mihomo/config.yaml，第一次是空模板，要把订阅/节点填进去。
 # 有 [Install]：`svc up mihomo` 会顺带 enable，断电重启后仍启动。
 [Unit]
+ConditionPathExists=/opt/mihomo/mihomo
 Description=mihomo (Clash.Meta) transparent proxy with TUN
 Documentation=https://github.com/MetaCubeX/mihomo
 After=network.target

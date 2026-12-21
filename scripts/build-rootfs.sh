@@ -98,7 +98,7 @@ log "mmdebstrap 构建 $DISTRO/$SUITE arm64 rootfs"
 rm -rf "$OUT"; mkdir -p "$OUT"
 
 # 软件清单唯一来源：config/software.conf（README「软件清单」同源）
-#   default（默认）= 核心：base + gpu + cockpit + cli
+#   default（默认）= 核心：base + gpu + cli + docker（Cockpit 可选）
 #   其它可选软件由工作流输入 software 指定（逗号分隔 ID，或 all；见 README）
 SOFTWARE="${SOFTWARE:-default}"
 SW_ENV=$(python3 "$REPO/scripts/software.py" --distro "$DISTRO" --selection "$SOFTWARE" --shell) || exit 1
@@ -146,6 +146,7 @@ for f in \
   scripts/overlay/common/usr/local/bin/wifi-relay \
   scripts/overlay/common/usr/local/sbin/wifi-relay-guard \
   scripts/overlay/common/usr/local/bin/docker-mode \
+  scripts/overlay/common/usr/local/bin/bluetooth-mode \
   scripts/overlay/common/usr/local/sbin/led-wlan; do
     n_x=$((n_x+1))
     if [ ! -x "$REPO/$f" ]; then
@@ -293,6 +294,23 @@ if [ -d "$REPO/firmware/wcnss" ]; then
   n=$(sudo chroot "$OUT" sh -c 'ls /lib/firmware/wcnss.* 2>/dev/null | wc -l')
   echo "  wcnss.* $n 个文件，NV 已放到 /lib/firmware/wlan/prima/"
   [ "$n" -ge 9 ] || { echo "::error::WCNSS 固件不全，WiFi 起不来"; exit 1; }
+fi
+
+# ---- 3.6b Venus 视频编解码固件 ----
+# dtsi 已启用 &venus（msm8916 的硬解/硬编协处理器）；缺固件时 qcom-venus
+# probe -22，没有 /dev/video*。linux-firmware 的 venus-1.8 把 venus.mdt 做成
+# venus.mbn 的软链（内容相同），这里放一份、拷两份，不用额外占仓库空间。
+if [ -d "$REPO/firmware/venus" ]; then
+  log "安装 Venus 视频编解码固件"
+  LIBREAL_V=$(sudo chroot "$OUT" readlink -f /lib 2>/dev/null || echo /lib)
+  VROOT="$OUT${LIBREAL_V}/firmware/qcom/venus-1.8"
+  sudo mkdir -p "$VROOT"
+  sudo cp -f "$REPO/firmware/venus/venus.mbn" "$VROOT/venus.mbn"
+  sudo cp -f "$REPO/firmware/venus/venus.mbn" "$VROOT/venus.mdt"
+  for f in venus.mbn venus.mdt; do
+    sudo test -f "$VROOT/$f" || { echo "::error::Venus 固件缺失 /lib/firmware/qcom/venus-1.8/$f"; exit 1; }
+  done
+  echo "  ✓ Venus venus-1.8 固件就位（venus.mbn / venus.mdt）"
 fi
 
 # ---- 3.65 Adreno 306 GPU 固件 + Mesa freedreno（核心软件 gpu）----
@@ -588,6 +606,15 @@ for d in "$REPO/scripts/overlay/common" "$REPO/scripts/overlay/distro/$SUITE" "$
   fi
 done
 
+# 未选中的可选软件：清掉只属于它的辅助命令 / 自写页面，避免留下点了报错的死入口
+if ! want cloudflared; then
+  sudo rm -f "$OUT/usr/local/bin/cf-tunnel"
+  sudo rm -rf "$OUT/etc/cloudflared"
+fi
+if ! want cockpit; then
+  sudo rm -rf "$OUT/usr/share/cockpit" "$OUT/etc/systemd/system/cockpit.socket.d"
+fi
+
 # ---- 4.2 可执行位兜底 ----
 # 上面预检过仓库的权限，这里再无条件设一遍：即使仓库因为某种原因（API 推送、
 # Windows 上解压、core.filemode=false）丢了位，镜像里的脚本也必须是可执行的。
@@ -618,12 +645,14 @@ fi
 # ---- 4.5 自写 Cockpit 插件存在性（必须在 overlay 之后）----
 # 这几页是 overlay 里的静态文件，不是 apt 包。少一个文件 → Cockpit 侧栏点进去
 # 是空白页，而构建本身不会报错，所以逐个断言。
-for p in ports docker temp wol apps search; do
+if want cockpit; then
+  for p in ports docker temp wol apps search; do
     for f in manifest.json index.html app.js style.css; do
         [ -f "$OUT/usr/share/cockpit/$p/$f" ] || { echo "::error::缺少 $p 插件文件 $f"; exit 1; }
     done
-done
-echo "  ✓ 六个自写 Cockpit 页就位（ports / docker / temp / wol / apps / search）"
+  done
+  echo "  ✓ 六个自写 Cockpit 页就位（ports / docker / temp / wol / apps / search）"
+fi
 
 # 自动挂载三件套：规则、模板单元、脚本，缺一个就是「插上没反应」
 [ -f "$OUT/etc/udev/rules.d/61-automount.rules" ] || { echo "::error::缺少 udev 自动挂载规则"; exit 1; }
@@ -650,6 +679,13 @@ if want cli; then
   [ -x "$OUT/usr/local/bin/yazi" ] && [ -x "$OUT/usr/local/bin/ya" ] && [ -x "$OUT/usr/local/bin/ouch" ] || {
     echo "::error::yazi/ouch 没装到 /usr/local/bin"; exit 1; }
 fi
+
+# 蓝牙用户态（base 的 bluez）+ 默认配置；服务默认不启用，bluetooth-mode on 开
+[ -x "$OUT/usr/bin/bluetoothctl" ] || { echo "::error::缺少 bluez（/usr/bin/bluetoothctl）"; exit 1; }
+[ -x "$OUT/usr/local/bin/bluetooth-mode" ] || { echo "::error::缺少 bluetooth-mode"; exit 1; }
+[ -f "$OUT/etc/bluetooth/main.conf" ] || { echo "::error::缺少 /etc/bluetooth/main.conf"; exit 1; }
+grep -q '^SecureConnections = off' "$OUT/etc/bluetooth/main.conf" || { echo "::error::main.conf 未设 SecureConnections = off"; exit 1; }
+echo "  ✓ 蓝牙用户态（bluez / bluetooth-mode）与配置就位"
 
 # vim-tiny 只装 /usr/bin/vim.tiny，`vi` 由 alternatives 指过去，但**没有 `vim` 这个命令**。
 # 绝大多数人第一反应就是敲 vim，找不到命令会以为没装编辑器，所以补一个软链。
@@ -809,6 +845,12 @@ chmod 600 /etc/wifi-relay.conf >/dev/null 2>&1 || true
 # hostapd 由 wifi-ap-setup 直接拉起（带自己的 -P pidfile 和配置），
 # 不用发行版那个 hostapd.service（它默认要求 /etc/hostapd/hostapd.conf）。
 systemctl disable hostapd.service >/dev/null 2>&1 || true
+# 蓝牙默认不开启：bluez 装好、硬件就绪，但不让 bluetooth.service 自启；
+# 需要时 `bluetooth-mode on`（enable + start）。
+systemctl disable bluetooth.service >/dev/null 2>&1 || true
+if systemctl is-enabled bluetooth.service >/dev/null 2>&1; then
+  echo "::error::bluetooth.service 仍然开机自启"; exit 1
+fi
 # 热点客户端的 NAT / 转发放行（必须在 docker 之后应用，见单元文件注释）
 systemctl enable hotspot-nat.service >/dev/null 2>&1 || true
 # 4G：ModemManager 管模组，rmtfs 提供基带文件服务（读 modemst/fsg 分区）。
@@ -1130,7 +1172,7 @@ ISSUE
 # 这是本机此刻的地址，不是通用内容，而且和 /etc/issue 的主题不符，去掉。
 # （cockpit.socket 的 ExecStartPost 还会重建符号链接，所以直接 mask 服务）
 rm -f /etc/issue.d/cockpit.issue
-systemctl mask cockpit-issue.service >/dev/null 2>&1 || true
+if want cockpit; then systemctl mask cockpit-issue.service >/dev/null 2>&1 || true; fi
 
 # os-release 里标注构建者（不动 PRETTY_NAME，避免影响 apt）
 grep -q '^BUILD_BY=' /etc/os-release 2>/dev/null \

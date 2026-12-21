@@ -5,6 +5,7 @@
 # 有 [Install]：`svc up aria2` 会顺带 enable，断电重启后仍启动；
 # `svc down aria2` 会 disable 掉。镜像构建时不 enable，所以默认仍是关的。
 [Unit]
+ConditionPathExists=/usr/bin/aria2c
 Description=aria2 download daemon (RPC on 6800)
 Documentation=https://aria2.github.io/manual/en/html/
 After=network.target

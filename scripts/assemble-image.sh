@@ -134,11 +134,11 @@ case "$DISTRO" in
     *)      OS_LABEL="Debian" ;;
 esac
 if [ "$DISTRO" = "ubuntu" ]; then
-    DOCKER_LABEL="Ubuntu 官方 \`docker.io\`（自带 CLI）+ \`docker-compose-v2\`，开机自启。"
+    DOCKER_LABEL="Ubuntu 官方 \`docker.io\`（自带 CLI）+ \`docker-compose-v2\`；默认关闭，docker-mode on 开启。"
 elif [ "$DISTRO" = "arch" ]; then
-    DOCKER_LABEL="Arch 官方 \`docker\`（含 CLI，需 containerd）+ \`docker-compose\`，开机自启。"
+    DOCKER_LABEL="Arch 官方 \`docker\`（含 CLI，需 containerd）+ \`docker-compose\`；默认关闭，docker-mode on 开启。"
 else
-    DOCKER_LABEL="Debian 官方 \`docker.io\` + \`docker-compose\`（v2），开机自启。"
+    DOCKER_LABEL="Debian 官方 \`docker.io\` + \`docker-compose\`（v2）；默认关闭，docker-mode on 开启。"
 fi
 # 本次所选服务清单（供 INFO 服务段展示）
 SVC_ANY=0
@@ -284,7 +284,7 @@ cat >> "$OUT/${NAME}.INFO.txt" <<EOF
 464MB 内存装不下十几个服务同时跑，所以约定是「装好、默认不启、按需开」。
 「开过就记住」：svc up 会同时 enable，断电重启后仍是启动状态；svc down 取消。
 
-  svc list                 看全部服务（状态 / 自启 / 端口）
+  svc list                 看已装服务（状态 / 自启 / 端口）
   svc up <名字>            启动 + 设为开机自启
   svc down <名字>          停止 + 取消自启
   svc where <名字>         程序 / 配置 / 数据 的实际路径
@@ -351,7 +351,7 @@ EOF
 if want docker; then
 cat >> "$OUT/${NAME}.INFO.txt" <<EOF
 
-可选软件：Docker（仅当 software 含 docker 时出现）
+核心软件：Docker（默认关闭；docker-mode on 开启并设为开机自启）
 ------------------------------------------------
 ${DOCKER_LABEL}
 
@@ -364,6 +364,24 @@ ${DOCKER_LABEL}
 
 本机内存 464MB，跑容器请加 --memory 限制，优先用小镜像。
 
+EOF
+fi
+
+if [ -x "$OUT/usr/bin/bluetoothctl" ]; then
+cat >> "$OUT/${NAME}.INFO.txt" <<EOF
+
+蓝牙（bluez，默认关闭）
+------------------------------------------------
+板载 WCN3620（btqcomsmd）与外接 USB 蓝牙适配器都支持；bluez 已装，
+bluetooth.service 默认不启动。
+
+  bluetooth-mode on       打开蓝牙并设为开机自启（之后用 bluetoothctl 配设备）
+  bluetooth-mode off      关闭并取消开机自启
+  bluetooth-mode status   看状态与控制器
+  bluetoothctl            交互式：scan on / pair / connect / trust
+
+/etc/bluetooth/main.conf 已设 SecureConnections = off（老键鼠/车机兼容）。
+新内核另带 rfcomm / bnep / hidp（串口、蓝牙共享网络、经典键鼠）。
 EOF
 fi
 

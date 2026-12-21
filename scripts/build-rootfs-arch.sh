@@ -162,7 +162,7 @@ check_bins() {
     sudo test -x "$OUT/$f" || { echo "::error::rootfs 里缺 $f"; exit 1; }
   done
 }
-check_bins usr/bin/pacman usr/bin/systemctl usr/bin/sshd
+check_bins usr/bin/pacman usr/bin/systemctl usr/bin/sshd usr/bin/bluetoothctl
 want cockpit && check_bins usr/lib/cockpit/cockpit-ws
 want cli && check_bins usr/bin/btop usr/bin/cmatrix usr/bin/chafa usr/bin/7z usr/bin/pdftoppm usr/bin/jq usr/bin/resvg usr/bin/git usr/bin/fd usr/bin/rg usr/bin/fzf usr/bin/zoxide usr/bin/glow usr/bin/vim
 want gpu && check_bins usr/bin/eglinfo
@@ -208,6 +208,17 @@ if [ -d "$REPO/firmware/wcnss" ]; then
   n=$(sudo chroot "$OUT" sh -c 'ls /lib/firmware/wcnss.* 2>/dev/null | wc -l')
   echo "  wcnss.* $n 个文件"
   [ "$n" -ge 9 ] || { echo "::error::WCNSS 固件不全"; exit 1; }
+fi
+
+# Venus 视频编解码固件（qcom/venus-1.8；venus.mdt 与 venus.mbn 内容相同）
+if [ -d "$REPO/firmware/venus" ]; then
+  log "安装 Venus 视频编解码固件"
+  FWROOT_V="$OUT${LIBREAL}/firmware/qcom/venus-1.8"
+  sudo mkdir -p "$FWROOT_V"
+  sudo cp -f "$REPO/firmware/venus/venus.mbn" "$FWROOT_V/venus.mbn"
+  sudo cp -f "$REPO/firmware/venus/venus.mbn" "$FWROOT_V/venus.mdt"
+  sudo test -f "$FWROOT_V/venus.mbn" || { echo "::error::Venus 固件缺失"; exit 1; }
+  echo "  ✓ Venus venus-1.8 固件就位"
 fi
 
 if want gpu; then
@@ -408,6 +419,15 @@ for d in "$REPO/scripts/overlay/common" "$REPO/scripts/overlay/distro/arch" "$RE
   fi
 done
 
+# 未选中的可选软件：清掉只属于它的辅助命令 / 自写页面
+if ! want cloudflared; then
+  sudo rm -f "$OUT/usr/local/bin/cf-tunnel"
+  sudo rm -rf "$OUT/etc/cloudflared"
+fi
+if ! want cockpit; then
+  sudo rm -rf "$OUT/usr/share/cockpit" "$OUT/etc/systemd/system/cockpit.socket.d"
+fi
+
 # ---- 8.2 可执行位 / 基础断言 ----
 sudo chmod 755 "$OUT"/usr/local/bin/* "$OUT"/usr/local/sbin/* 2>/dev/null || true
 exec_bad=0
@@ -418,12 +438,14 @@ done
 [ "$exec_bad" -eq 0 ] || exit 1
 echo "  ✓ /usr/local/{bin,sbin} 脚本均可执行"
 
-for p in ports docker temp wol apps search; do
-  for f in manifest.json index.html app.js style.css; do
-    [ -f "$OUT/usr/share/cockpit/$p/$f" ] || { echo "::error::缺少 $p 插件文件 $f"; exit 1; }
+if want cockpit; then
+  for p in ports docker temp wol apps search; do
+    for f in manifest.json index.html app.js style.css; do
+      [ -f "$OUT/usr/share/cockpit/$p/$f" ] || { echo "::error::缺少 $p 插件文件 $f"; exit 1; }
+    done
   done
-done
-echo "  ✓ 六个自写 Cockpit 页就位"
+  echo "  ✓ 六个自写 Cockpit 页就位"
+fi
 
 [ -f "$OUT/etc/udev/rules.d/61-automount.rules" ] || { echo "::error::缺少 automount udev 规则"; exit 1; }
 [ -f "$OUT/etc/systemd/system/automount@.service" ] || { echo "::error::缺少 automount@.service"; exit 1; }
@@ -441,6 +463,13 @@ if want cli; then
   [ -x "$OUT/usr/local/bin/yazi" ] && [ -x "$OUT/usr/local/bin/ya" ] && [ -x "$OUT/usr/local/bin/ouch" ] || {
     echo "::error::yazi/ouch 没装到 /usr/local/bin"; exit 1; }
 fi
+
+# 蓝牙用户态 + 默认配置（bluetooth.service 在 chroot 里 disable）
+[ -x "$OUT/usr/bin/bluetoothctl" ] || { echo "::error::缺少 bluez（/usr/bin/bluetoothctl）"; exit 1; }
+[ -x "$OUT/usr/local/bin/bluetooth-mode" ] || { echo "::error::缺少 bluetooth-mode"; exit 1; }
+[ -f "$OUT/etc/bluetooth/main.conf" ] || { echo "::error::缺少 /etc/bluetooth/main.conf"; exit 1; }
+grep -q '^SecureConnections = off' "$OUT/etc/bluetooth/main.conf" || { echo "::error::main.conf 未设 SecureConnections = off"; exit 1; }
+echo "  ✓ 蓝牙用户态（bluez / bluetooth-mode）与配置就位"
 
 # Arch 专属 nginx 配置断言
 grep -q '^user http;' "$OUT/etc/nginx/nginx.conf" || { echo "::error::Arch nginx.conf 未设 user http"; exit 1; }
@@ -581,7 +610,12 @@ disable_unit hostapd.service
 enable_unit hotspot-nat.service || true
 disable_unit fn-knock.service
 disable_unit docker.service docker.socket containerd.service
-enable_unit cockpit.socket || true
+# 蓝牙默认不开启：bluez 装好、硬件就绪；需要时 bluetooth-mode on
+disable_unit bluetooth.service
+if systemctl is-enabled bluetooth.service >/dev/null 2>&1; then
+  echo "::error::bluetooth.service 仍然开机自启"; exit 1
+fi
+if want cockpit; then enable_unit cockpit.socket || true; fi
 enable_unit ModemManager.service || true
 enable_unit rmtfs.service || true
 enable_unit resize-rootfs.service || true
@@ -696,7 +730,7 @@ ISSUE
 : > /etc/motd
 
 rm -f /etc/issue.d/cockpit.issue
-mask_unit cockpit-issue.service
+if want cockpit; then mask_unit cockpit-issue.service; fi
 
 # /etc/os-release 在 Arch 是指向 ../usr/lib/os-release 的软链，追加会穿透过去
 grep -q '^BUILD_BY=' /etc/os-release 2>/dev/null || echo 'BUILD_BY="Ninethree"' >> /etc/os-release

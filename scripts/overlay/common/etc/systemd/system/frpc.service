@@ -3,6 +3,7 @@
 # 配置在 /etc/frp/frpc.toml，填服务端地址 + token 后 `svc up frpc`。
 # 有 [Install]：`svc up frpc` 会顺带 enable（没配 serverAddr 起了也会退）。
 [Unit]
+ConditionPathExists=/opt/frp/frpc
 Description=frp client (frpc)
 Documentation=https://github.com/fatedier/frp
 After=network-online.target

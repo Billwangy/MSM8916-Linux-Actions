@@ -6,6 +6,7 @@
 #
 # 有 [Install]：`svc up cloudflared` 会顺带 enable（没 token 起了也会退，属正常）。
 [Unit]
+ConditionPathExists=/opt/cloudflared/cloudflared
 Description=Cloudflare Tunnel client
 Documentation=https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/
 After=network-online.target

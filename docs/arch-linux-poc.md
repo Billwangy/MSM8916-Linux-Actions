@@ -68,6 +68,8 @@
 | ntfs-3g | ntfs-3g | |
 | plocate | plocate | |
 | glances / python3-jinja2 | glances / python-jinja | Arch glances 4.5.9 自带 Web UI，不需要 PyPI 补文件 |
+| bluez（蓝牙用户态） | bluez / bluez-utils | Arch 拆分 daemon 与 CLI 工具；默认 `bluetooth.service` 同样禁用，`bluetooth-mode on` 开启 |
+| （新增） | venus 固件 | 与主线同一份 `firmware/venus/venus.mbn`，复制到 `/lib/firmware/qcom/venus-1.8/` |
 | （额外） | iptables / tzdata | 默认 nft 后端；时区数据 |
 
 ## 3. 改造点清单
@@ -141,17 +143,20 @@ artifact `image-arch-rolling-jz02v10`（约 694MB，zip）：`rootfs-...img.zst`
 
 Arch 支线与主线（Debian / Ubuntu）**共用**唯一来源 `config/software.conf` 与
 `scripts/software.py`：每项 8 列 `id|默认|分类|名称|Debian 包|Ubuntu 包(=同 Debian)|
-Arch 包|说明`，共 18 项。默认只装核心 4 项 `base`、`gpu`、`cockpit`、`cli`；其余 14 项
-（`glances`、`docker`、`samba`、`aria2`、`qbittorrent`、`syncthing`、`typecho`、`dufs`、
+Arch 包|说明`，共 18 项。默认只装核心 4 项 `base`、`gpu`、`cli`、`docker`；其余 14 项
+（`cockpit`、`glances`、`samba`、`aria2`、`qbittorrent`、`syncthing`、`typecho`、`dufs`、
 `filebrowser`、`cloudflared`、`frpc`、`mihomo`、`simadmin`、`fn-knock`）为可选。
 
 - 构建入口 `Build_MSM8916_Arch` 的 `software` 输入：`default`（核心）/ `all`（全部）/
-  逗号分隔 ID（核心 + 指定可选，如 `docker,samba,glances`）。
+  逗号分隔 ID（核心 + 指定可选，如 `cockpit,samba,glances`）。
 - `scripts/build-rootfs-arch.sh` 用 `software.py --distro arch --selection "$SOFTWARE" --shell`
   得到 `SOFTWARE_PKGS` / `SOFTWARE_IDS` / `SOFTWARE_NAMES`；`PKGS_ARCH` 由清单生成，静态
   二进制（yazi/ya、ouch、dufs、cloudflared、frpc、mihomo、filebrowser、aria2+AriaNg、
   typecho、simadmin、fn-knock）与 nginx/docker/glances 的配置只在 `want <id>` 时安装。
-- Arch 包列全部经华为云 Arch Linux ARM 索引预检（核心 + 可选合计 91 个包）；工具名差异
+- 未选软件的自写命令/页面（`cf-tunnel`、`/usr/share/cockpit`）在 overlay 后清理；服务单元带
+  `ConditionPathExists`，`svc list`/`json` 只列二进制存在的服务；蓝牙默认禁用。
+- Arch 包列全部经华为云 Arch Linux ARM 索引预检（核心 + 可选合计 91 个包，新增 bluez/bluez-utils
+  与 Venus 固件后待下次构建重验）；工具名差异
   （如 `fd`、`poppler`、`wol`）见上表。构建末尾 `sudo chroot "$OUT" pacman -Dk` 校验依赖完整。
 - 镜像 `*.INFO.txt` 的「软件选择 / 包含软件 / 可选服务」跟随所选 ID 生成。
 - 说明：主线与 Arch 的 `overlay` 模板（`svc` 表、nginx 站点、modprobe/modules-load 等）

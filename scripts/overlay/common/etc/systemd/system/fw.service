@@ -5,7 +5,6 @@
 # 想关：fw off
 [Unit]
 Description=Optional nftables firewall (INPUT only)
-Documentation=file:///etc/nftables-fw.conf
 After=network-pre.target
 Wants=network-pre.target
 Before=docker.service

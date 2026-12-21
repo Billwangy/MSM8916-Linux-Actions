@@ -1,11 +1,12 @@
 #!/bin/sh
 # svc —— 一体化服务的开/关入口
 #
-# 为什么需要它：镜像里预装了十几个服务，464MB 内存全开必爆。
+# 为什么需要它：可选服务默认不自启，464MB 内存全开必爆。
 # 默认全部停止；`svc up` 开的时候会**同时设为开机自启**，所以断电重启后
 # 仍然是你上次留下的状态（系统崩溃导致单元失败除外，那种用 svc restart 拉回）。
+# 未安装的可选软件（二进制不存在）不会出现在 list/json 里，up 也会直接提示。
 #
-#   svc list              列出全部服务（状态 / 自启 / 端口 / 说明）
+#   svc list              列出已安装服务（状态 / 自启 / 端口 / 说明）
 #   svc up NAME           启动，并设为开机自启
 #   svc down NAME         停止，并取消开机自启
 #   svc restart NAME      重启
@@ -84,6 +85,17 @@ bin_of()    { row "$1" | cut -d'|' -f6; }
 cfg_of()    { row "$1" | cut -d'|' -f7; }
 data_of()   { row "$1" | cut -d'|' -f8; }
 
+# 服务是否真的装了：按 TABLE 的「程序」列检查二进制。
+# 不能只看单元文件 —— 可选软件的单元模板始终随 overlay 进镜像，
+# 未选该软件时没有二进制，只看单元会把死项列出来、点了启动就 203/EXEC 重启循环。
+installed_of() {
+    for b in $(bin_of "$1" | tr ';' ' '); do
+        [ "$b" = "-" ] && continue
+        [ -x "$b" ] || return 1
+    done
+    return 0
+}
+
 local_ip() {
     # 注意函数名不能叫 ip —— 函数体里要调真正的 ip 命令，
     # 同名会无限递归（dash 下直接段错误，脚本静默退出）。
@@ -125,6 +137,7 @@ cmd_list() {
         [ -n "$n" ] || continue
         u=$(canon_unit "$u")
         unit_exists "$u" || continue
+        installed_of "$n" || continue
         st=$(status_of "$n" "$u")
         [ "$st" = "active" ] && st="运行中" || st="已停止"
         en=$(enabled_of "$n" "$u")
@@ -200,6 +213,7 @@ cmd_json() {
         [ -n "$n" ] || continue
         u=$(canon_unit "$u")
         unit_exists "$u" || continue
+        installed_of "$n" || continue
         st=$(status_of "$n" "$u")
         [ "$st" = "active" ] && act=true || act=false
         en=$(enabled_of "$n" "$u")
@@ -225,6 +239,7 @@ need() {
     [ -n "$(row "$n")" ] || { echo "没有这个服务：$1（svc list 看全部）" >&2; exit 1; }
     u=$(unit_of "$n")
     unit_exists "$u" || { echo "$n 没装：单元 $u 不存在（镜像里没有这个服务）" >&2; exit 1; }
+    installed_of "$n" || { echo "$n 未装：默认核心不含它（构建时 software 里选 $n，或手动安装后重试）" >&2; exit 1; }
     echo "$n"
 }
 
@@ -275,16 +290,16 @@ do_down() {
 
 case "${1:-list}" in
     list | ls)    cmd_list ;;
-    up | start)   do_up "$(need "${2:-}")" ;;
-    down | stop)  do_down "$(need "${2:-}")" ;;
+    up | start)   n=$(need "${2:-}"); do_up "$n" ;;
+    down | stop)  n=$(need "${2:-}"); do_down "$n" ;;
     restart)      n=$(need "${2:-}"); u=$(unit_of "$n")
                   systemctl restart "$u" && echo "$n 已重启（自启状态未变：$(enabled_of "$n" "$u")）" ;;
     status)       n=$(need "${2:-}"); u=$(unit_of "$n")
                   systemctl status "$u" --no-pager -l | head -20 ;;
     logs)         n=$(need "${2:-}"); u=$(unit_of "$n")
                   journalctl -u "$u" -f -n 50 ;;
-    open)         cmd_open "$(need "${2:-}")" ;;
-    where | path) cmd_where "$(need "${2:-}")" ;;
+    open)         n=$(need "${2:-}"); cmd_open "$n" ;;
+    where | path) n=$(need "${2:-}"); cmd_where "$n" ;;
     json)         cmd_json ;;
     -h | --help | help)
         sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//' ;;

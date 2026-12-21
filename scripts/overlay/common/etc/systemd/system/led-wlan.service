@@ -1,6 +1,5 @@
 [Unit]
 Description=Blue LED shows whether the WiFi hotspot has clients
-Documentation=file:///usr/share/doc/msm8916/使用说明.md
 # 热点起不来时灯也没有意义，但也不能因为这个单元失败就拖累热点：
 # 只 After，不 Require。
 After=wifi-ap.service
