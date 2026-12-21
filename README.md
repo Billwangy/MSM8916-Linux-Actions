@@ -6,15 +6,18 @@
 产物为 rootfs ext4 镜像 + 内核 boot 镜像，fastboot 直接刷；rootfs 是从发行版官方源
 bootstrap 的定制系统。
 
-刷完就有：
+固件采用「核心 + 可选软件」：默认核心只装系统底座、常用命令行工具、Cockpit 与
+Adreno 306 GPU 用户态；其它面板/服务在构建工作流的 `software` 输入里按 ID 选择
+（清单见「软件清单与可选软件」）。默认核心刷完就有：
 
 - USB 网卡 `192.168.100.1` + USB 串口，插上就能 SSH，网络坏了串口兜底
-- USB 主机模式：接网卡当有线网关
-- WiFi 热点 + NAT，客户端可直接上网
-- Docker（三个国内加速）、Cockpit 中文面板、DPanel 容器面板
-- 12 个常用服务预装，默认不自启，`svc up <名字>` 开
-- 命令行工具：`btop`、`yazi`（文件管理器）、`cmatrix`，另有 `vim-tiny`、`tmux`、`htop`、`ncdu` 等
+- USB 主机模式：接网卡当有线网关；WiFi 热点 + NAT，客户端可直接上网
+- Cockpit 中文面板（`https://<IP>:90`）
+- Adreno 306 GPU render-only（`/dev/dri/renderD128`，EGL/GLES 离屏渲染，仅 `jz02v10`）
+- 命令行工具：`yazi`（含预览依赖与 `ouch`）、`btop`、`cmatrix`、`git`、`fd`、`rg`、
+  `fzf`、`zoxide`、`glow`、`vim`、`tmux`、`htop`、`ncdu` 等
 - 磁盘自动扩容、zram 交换、外接存储自动挂载
+- 4G 能力（ModemManager / libqmi / libmbim / rmtfs / qrtr）与完整 apt / pacman 源
 
 ## 目标发行版
 
@@ -26,6 +29,77 @@ bootstrap 的定制系统。
 
 跟随上游稳定版的更新由 `Update_upstream_release` 工作流负责：探测到新版且所有 apt
 源就绪后，自动改 `config/distros.conf`。
+
+## 软件清单与可选软件
+
+软件清单以 `config/software.conf` 为唯一来源（构建脚本与工作流共用；下表由
+`python3 scripts/software.py --markdown` 生成）。
+
+工作流新增 `software` 输入（Debian / Ubuntu / Arch 三个入口都有）：
+
+| 输入值 | 含义 |
+| --- | --- |
+| `default`（默认） | 只装核心：`base` + `gpu` + `cockpit` + `cli` |
+| `all` | 全部 18 项（核心 + 全部可选） |
+| `docker,samba,glances` | 核心 + 逗号分隔的指定可选 ID（可任意组合） |
+
+可选软件未选中时，不会安装对应 apt/pacman 包、官方静态二进制或额外配置；overlay 里的
+配置模板与 `svc` 表保留（以后手动装包可直接接着用）。无论选什么，固件都保留完整的
+apt/pacman 源和核心依赖，构建末尾会跑 `apt-get check` / `pacman -Dk` 确认依赖完整。
+
+| ID | 默认 | 分类 | 软件 | Debian / Ubuntu 包 | Arch 包 | 说明 |
+| --- | --- | --- | --- | --- | --- | --- |
+| `base` | 是（核心） | 系统 | 基础系统与硬件支持 | `apt`, `systemd`, `systemd-sysv`, `udev`, `openssh-server`, `iproute2`, `iputils-ping`, `kmod`, `usbutils`, `e2fsprogs`, `sudo`, `ca-certificates`, `less`, `nano`, `procps`, `psmisc`, `sysfsutils`, `ethtool`, `net-tools`, `passwd`, `initramfs-tools`, `network-manager`, `dnsmasq-base`, `wpasupplicant`, `iw`, `wireless-regdb`, `rfkill`, `systemd-timesyncd`, `fastfetch`, `locales`, `modemmanager`, `libqmi-utils`, `libmbim-utils`, `rmtfs`, `systemd-zram-generator`, `curl`, `wget`, `rsync`, `htop`, `qrtr-tools`, `hostapd`, `nftables`, `iptables`, `etherwake`, `exfat-fuse`, `ntfs-3g`, `plocate` | `bash`, `coreutils`, `filesystem`, `findutils`, `grep`, `gawk`, `sed`, `tar`, `gzip`, `bzip2`, `xz`, `zstd`, `systemd`, `systemd-sysvcompat`, `sudo`, `openssh`, `ca-certificates`, `less`, `nano`, `procps-ng`, `psmisc`, `sysfsutils`, `ethtool`, `net-tools`, `shadow`, `iproute2`, `iputils`, `kmod`, `usbutils`, `e2fsprogs`, `util-linux`, `networkmanager`, `dnsmasq`, `wpa_supplicant`, `iw`, `wireless-regdb`, `hostapd`, `modemmanager`, `libqmi`, `libmbim`, `zram-generator`, `nftables`, `iptables`, `wol`, `ntfs-3g`, `plocate`, `curl`, `wget`, `rsync`, `htop`, `fastfetch` | SSH、NetworkManager、USB 网卡/串口、WiFi 热点与中继、ModemManager/4G、zram、自动挂载用户态、apt/pacman 源 |
+| `gpu` | 是（核心） | 硬件 | Adreno 306 GPU 离屏渲染（EGL/GLES） | `libgl1-mesa-dri`, `libegl1`, `libegl-mesa0`, `libgles2`, `libdrm-freedreno1`, `libgbm1`, `mesa-utils` | `mesa`, `libdrm`, `mesa-utils` | jz02v10 设备树启用 gpu 节点；内置 a300_pm4/pfp 固件；modprobe separate_gpu_kms=1 暴露 /dev/dri/renderD128；Mesa freedreno（kgsl_dri.so）与 eglinfo/glxinfo |
+| `cockpit` | 是（核心） | 面板 | Cockpit 系统管理面板 | Debian: `cockpit`, `cockpit-system`, `cockpit-networkmanager`, `cockpit-storaged`<br>Ubuntu: `cockpit`, `cockpit-system`, `cockpit-networkmanager`, `cockpit-storaged`, `cockpit-files` | `cockpit`, `cockpit-files`, `cockpit-storaged` | :90，含文件页（Debian 从 backports 补 cockpit-files）与自写 apps/search/ports/docker/temp/wol 六页 |
+| `cli` | 是（核心） | 工具 | 命令行工具与终端应用 | `vim-tiny`, `tmux`, `file`, `tree`, `zip`, `unzip`, `ncdu`, `zstd`, `jq`, `btop`, `cmatrix`, `chafa`, `7zip`, `poppler-utils`, `resvg`, `git`, `fd-find`, `ripgrep`, `fzf`, `zoxide`, `glow` | `vim`, `tmux`, `file`, `tree`, `zip`, `unzip`, `ncdu`, `zstd`, `jq`, `btop`, `cmatrix`, `chafa`, `7zip`, `poppler`, `resvg`, `git`, `fd`, `ripgrep`, `fzf`, `zoxide`, `glow` | yazi/ya 与 ouch 静态二进制；vim、tmux、btop、cmatrix、fd、ripgrep、fzf、zoxide、glow、git 与 yazi 预览依赖（chafa/7z/pdftoppm/jq/resvg） |
+| `glances` | 否（可选） | 监控 | Glances 系统监控面板 | `glances`, `python3-jinja2` | `glances`, `python-jinja` | :61208 Web 面板，含 IP/公网归属卡片；Debian/Ubuntu 自动补 Web UI 与 netifaces2 |
+| `docker` | 否（可选） | 容器 | Docker + Compose + DPanel Lite | Debian: `docker.io`, `docker-cli`, `docker-compose`<br>Ubuntu: `docker.io`, `docker-compose-v2` | `docker`, `containerd`, `docker-compose`, `docker-buildx` | 默认关闭，docker-mode on 开启；含 dpanel 脚本与国内镜像源配置 |
+| `samba` | 否（可选） | 服务 | Samba 文件共享 | `samba`, `samba-common-bin` | `samba` | SMB/CIFS 共享 /srv/files，smbpasswd 初始化 user 账号 |
+| `aria2` | 否（可选） | 服务 | aria2 下载引擎 + AriaNg | `aria2`, `nginx` | `aria2`, `nginx` | RPC :6800，AriaNg :6801 自动连本机 RPC |
+| `qbittorrent` | 否（可选） | 服务 | qBittorrent BT 下载 | `qbittorrent-nox` | `qbittorrent-nox` | WebUI :8082，数据在 /var/lib/qbittorrent |
+| `syncthing` | 否（可选） | 服务 | Syncthing 文件同步 | `syncthing` | `syncthing` | WebUI :8384，数据在 /var/lib/syncthing |
+| `typecho` | 否（可选） | 博客 | Typecho 博客（Nginx + PHP） | `nginx`, `php-fpm`, `php-sqlite3`, `php-mbstring`, `php-curl`, `php-xml`, `php-gd` | `nginx`, `php`, `php-fpm`, `php-gd` | :8083，SQLite；PHP 套接字与版本在构建时按发行版生成 |
+| `dufs` | 否（可选） | 文件 | dufs 文件服务器 | —（静态二进制/脚本） | —（静态二进制/脚本） | HTTP/WebDAV :5050，官方 aarch64 静态二进制，数据 /srv/files |
+| `filebrowser` | 否（可选） | 文件 | FileBrowser 文件管理 | —（静态二进制/脚本） | —（静态二进制/脚本） | 中文文件管理 :8081，官方 aarch64 静态二进制 |
+| `cloudflared` | 否（可选） | 隧道 | Cloudflare Tunnel | —（静态二进制/脚本） | —（静态二进制/脚本） | cloudflared.service，配置模板 /etc/cloudflared/tunnel.env.example |
+| `frpc` | 否（可选） | 隧道 | frpc 内网穿透 | —（静态二进制/脚本） | —（静态二进制/脚本） | 官方 frp 静态二进制，配置 /etc/frp/frpc.toml |
+| `mihomo` | 否（可选） | 代理 | mihomo 代理 + Zashboard 面板 | —（静态二进制/脚本） | —（静态二进制/脚本） | 代理 :7890，控制面板 :9090/ui，配置 /etc/mihomo |
+| `simadmin` | 否（可选） | 面板 | SimAdmin 蜂窝管理 | —（静态二进制/脚本） | —（静态二进制/脚本） | SIM/eSIM、短信、蜂窝与 DDNS 面板 :3000，官方 aarch64 静态包 |
+| `fn-knock` | 否（可选） | 网关 | fn-knock 安全网关 | —（静态二进制/脚本） | —（静态二进制/脚本） | 反代 + 认证 + WAF + 隧道，管理面板 :7991，业务入口 :7999 |
+
+**说明**
+
+- Debian / Ubuntu 包名不同的条目在上表已分别标注（如 `docker`、`cockpit`）；`—` 表示没有
+  apt/pacman 包，由构建脚本安装官方 aarch64 静态二进制或解包脚本。
+- 需要配套依赖的：`aria2` / `typecho` 会自动带 `nginx`（`aria2` 带 AriaNg，`typecho` 带
+  PHP 与 Typecho 程序）；`docker` 带 DPanel Lite 脚本与 compose 模板；`cockpit` 在 Debian
+  上从 `trixie-backports` 补 `cockpit-files`（Ubuntu 直接装 universe 里的包）。
+- 构建时 `software` 选择会写入 `*.INFO.txt` 与 Release 说明；内核缓存不随它失效。
+
+### 设备当前已装软件（192.168.10.46，2026-12-21 实测）
+
+系统：Ubuntu 26.04 LTS arm64，内核 `6.18.67-msm8916-ninethree`（新 GPU boot 待刷），
+464MB 内存 / 3.3G eMMC。
+
+**项目固件一脉（设备现有）**
+
+| 类别 | 软件 |
+| --- | --- |
+| 基础/网络/硬件 | Ubuntu 26.04 系统包、NetworkManager 1.54.3、ModemManager 1.25.95、libqmi/libmbim/rmtfs/qrtr、wpa_supplicant 2.11、hostapd 2.11、dnsmasq-base、iw、wireless-regdb、rfkill、zram-generator、automount、resize-rootfs、led-wlan、hotspot-nat、wol、fw、usb-mode、wifi-mode、wifi-relay、msm8916-backup/restore、fsearch、svc |
+| 命令行工具 | `yazi` 26.9.1 + `ya`（静态，含 14 个插件：full-border、smart-enter、smart-filter、smart-paste、toggle-pane、jump-to-char、chmod、git、vcs-files、piper、ouch、visual-pivot、yatline、mime-ext）与 `init.lua`/`keymap.toml`/`yazi.toml`；`ouch` 0.8.3（静态）；`btop` 1.4.6、`cmatrix` 2.0、`chafa` 1.18.1、`7zip` 26.00、`poppler-utils` 26.01、`jq` 1.8.1、`resvg` 0.46.0；`git` 2.53.0、`fd-find` 10.3.0（`fd` 软链）、`ripgrep` 15.1.0、`fzf` 0.67.0、`zoxide` 0.9.8、`glow` 2.1.1；`vim-tiny`、`tmux`、`file`、`tree`、`zip/unzip`、`ncdu`、`zstd`、`plocate`、`rsync`、`curl`、`wget` |
+| 服务/面板 | aria2 1.37 + AriaNg（`:6800/:6801`，自启）、nginx 1.28.3 + PHP 8.5.4（fpm/sqlite3/mbstring/curl/xml/gd）+ Typecho 1.3.0（`:8083`，自启）、Samba 4.23.6（已装未启用）、Syncthing 1.29.5（已装未启用）、dufs 0.47.0（`:5050`，自启）、mihomo 1.19.34 + Zashboard 3.30.0（`:9090/ui`，自启）、cloudflared 2026.12.0（已装未启用）、frpc 0.72.0（已装未启用）、fn-knock 2.6.0（`:7991`，自启）、Docker 29.1.3 + Compose 2.40.3 + containerd 2.2.2（已启用） |
+| GPU（今日预置，待新 boot） | `/lib/firmware/qcom/a300_pm4.fw`、`a300_pfp.fw`；`/etc/modprobe.d/msm-gpu-render-only.conf`（`separate_gpu_kms=1`）、`/etc/modules-load.d/msm-gpu.conf`；Mesa 26.2.4（`libgl1-mesa-dri`/`kgsl_dri.so`、`libegl1`、`libegl-mesa0`、`libgles2`、`libdrm-freedreno1`、`libgbm1`、`mesa-utils`） |
+| 设备上未安装 | Cockpit、DPanel、FileBrowser、qBittorrent、SimAdmin；Glances 已在之前清理中卸载；CasaOS 的 btop/cmatrix/yazi 网页终端应用已撤销 |
+
+**设备额外安装（第三方，不在项目固件构建里）**
+
+| 软件 | 说明 |
+| --- | --- |
+| CasaOS | `casaos`、`casaos-cli`、app-management / gateway / local-storage / message-bus / user-service（自启）；附带 `rclone`、`udevil`/`devmon`、`udisks2`、`mergerfs` 2.40.2、`cifs-utils`、`smartmontools` 7.5、`parted`、`polkitd`、`ffmpeg` 8.0.1 |
+| Memos | 单文件 Go 程序 `/opt/memos/memos`（81MB，`memos.service` 自启） |
+| yt-dlp WebUI | `/opt/yt-dlp-webui`（17MB，`yt-dlp` / `yt-dlp-fast`、`yt-dlp.service` 自启） |
+| 配置目录 | `/root/.config/{yazi,btop,glow,procps,rclone}`；yazi 插件与配置见上 |
 
 ## Arch Linux ARM 支线
 
@@ -117,7 +191,7 @@ Arch 支线流程相同，把 rootfs 文件名换成 `rootfs-msm8916-arch-rollin
 引导层（lk1st / lk2nd）在 boot / aboot 分区，**重刷 rootfs 不会动到它**，
 刷完起不来还能再进 fastboot。`root=` 用文件系统 UUID，与分区号无关。
 
-## 账号、地址与预装软件
+## 账号、地址与服务
 
 系统账号与网络入口：
 
@@ -129,26 +203,28 @@ Arch 支线流程相同，把 rootfs 文件名换成 `rootfs-msm8916-arch-rollin
 | USB 串口 | 电脑上一个 COM 口 | 波特率随意，网络坏了兜底 |
 | USB 主机模式 | 从路由器 DHCP 取地址 | `usb-mode host` 切过去 |
 
-面板与服务（不写端口前缀的地址均为 `http://<设备IP>:端口`）：
+面板与服务（不写端口前缀的地址均为 `http://<设备IP>:端口`）。默认核心只有 Cockpit；
+其它行需在构建工作流 `software` 输入里选择对应 ID（见「软件清单与可选软件」），
+`svc list` 只显示已装服务：
 
-| 服务 | 地址 / 命令 | 开关 / 账号 |
-| --- | --- | --- |
-| Cockpit | `https://<设备IP>:90` | 常驻，自签证书点「继续访问」；账号 root |
-| DPanel | `:8807` | `dpanel up / down / logs / update` |
-| SimAdmin | `:3000` | `svc up simadmin`，SIM / 短信 / DDNS |
-| fn-knock | `:7991` | `svc up fn-knock`，安全网关 |
-| Samba | `\\<设备IP>\share` | `svc up samba`，`user` 账号，共享 `/srv/files` |
-| dufs | `:5050` | `svc up dufs`，`root`，支持 WebDAV |
-| FileBrowser | `:8081` | `svc up filebrowser`，`admin`，首次密码看日志 |
-| AriaNg + aria2 | `:6801`（RPC `:6800`） | `svc up aria2`；打开 6801 会自动连本机 RPC，不用手填（密钥即 root 密码，在 `/etc/aria2/aria2.conf`） |
-| qBittorrent | `:8082` | `svc up qbittorrent`，首次密码看日志 |
-| Syncthing | `:8384` | `svc up syncthing`，目录 `/var/lib/syncthing` |
-| Typecho | `:8083` | `svc up typecho`，首次打开是安装向导，选 SQLite |
-| mihomo | `:9090/ui`（zashboard 面板，代理 `7890`） | `svc up mihomo`，secret 即 root 密码（在 `/etc/mihomo/config.yaml`） |
-| Glances | `:61208` | `svc up glances`，系统监控（CPU / 温度 / 内存 / 内网+公网 IP，Web 面板免密） |
-| Cloudflare Tunnel | 无面板（Zero Trust 网站后台管） | `cf-tunnel set-token '<token>'`，步骤见 `/etc/cloudflared/tunnel.env.example` |
-| frpc | 无面板 | `svc up frpc`，配置 `/etc/frp/frpc.toml` |
-| Docker | `docker` / `docker compose` | **默认关闭**，`docker-mode on` 打开（会设为自启），日志单文件 10MB、最多 2 份 |
+| 服务 | 软件 ID | 地址 / 命令 | 开关 / 账号 |
+| --- | --- | --- | --- |
+| Cockpit | `cockpit`（核心） | `https://<设备IP>:90` | 常驻，自签证书点「继续访问」；账号 root |
+| DPanel | `docker` | `:8807` | `dpanel up / down / logs / update` |
+| SimAdmin | `simadmin` | `:3000` | `svc up simadmin`，SIM / 短信 / DDNS |
+| fn-knock | `fn-knock` | `:7991` | `svc up fn-knock`，安全网关 |
+| Samba | `samba` | `\\<设备IP>\share` | `svc up samba`，`user` 账号，共享 `/srv/files` |
+| dufs | `dufs` | `:5050` | `svc up dufs`，`root`，支持 WebDAV |
+| FileBrowser | `filebrowser` | `:8081` | `svc up filebrowser`，`admin`，首次密码看日志 |
+| AriaNg + aria2 | `aria2` | `:6801`（RPC `:6800`） | `svc up aria2`；打开 6801 会自动连本机 RPC，不用手填（密钥即 root 密码，在 `/etc/aria2/aria2.conf`） |
+| qBittorrent | `qbittorrent` | `:8082` | `svc up qbittorrent`，首次密码看日志 |
+| Syncthing | `syncthing` | `:8384` | `svc up syncthing`，目录 `/var/lib/syncthing` |
+| Typecho | `typecho` | `:8083` | `svc up typecho`，首次打开是安装向导，选 SQLite |
+| mihomo | `mihomo` | `:9090/ui`（zashboard 面板，代理 `7890`） | `svc up mihomo`，secret 即 root 密码（在 `/etc/mihomo/config.yaml`） |
+| Glances | `glances` | `:61208` | `svc up glances`，系统监控（CPU / 温度 / 内存 / 内网+公网 IP，Web 面板免密） |
+| Cloudflare Tunnel | `cloudflared` | 无面板（Zero Trust 网站后台管） | `cf-tunnel set-token '<token>'`，步骤见 `/etc/cloudflared/tunnel.env.example` |
+| frpc | `frpc` | 无面板 | `svc up frpc`，配置 `/etc/frp/frpc.toml` |
+| Docker | `docker` | `docker` / `docker compose` | **默认关闭**，`docker-mode on` 打开（会设为自启），日志单文件 10MB、最多 2 份 |
 
 Cockpit 侧栏另有六页自写工具：应用、文件搜索、端口、Docker、温度、网络唤醒。
 
@@ -198,7 +274,7 @@ dpanel up             # 容器面板 :8807，需要 Docker 先开着
 
 ### 第三方面板：1Panel 与 CasaOS（未预装）
 
-两者都要先 `docker-mode on`。464MB 上实测对比如下（内存含系统基线，`available` 越大越宽裕）：
+两者都要固件构建时选 `docker`，并先 `docker-mode on`。464MB 上实测对比如下（内存含系统基线，`available` 越大越宽裕）：
 
 | 项 | 1Panel v2.5.1 | CasaOS v0.4.15 |
 | --- | --- | --- |
@@ -288,6 +364,40 @@ U 盘、移动硬盘、SD 卡插上自动挂，拔掉自动卸（需 `usb-mode h
 写保护的盘（开关拨到 lock、卡锁上）自动按只读挂载 —— 挂成可写会让内核不停给该设备
 发 uevent，udevd 跑满一个核、内存涨到几百兆。
 
+## Adreno 306 GPU（`jz02v10`，render-only）
+
+`jz02v10` 没有显示面板，但 SoC 里的 Adreno 306（`qcom,adreno-306.0`）可以作为
+**离屏渲染 GPU** 使用。新镜像默认启用并带上全套组件：
+
+| 组成 | 位置 / 说明 |
+| --- | --- |
+| 设备树 | `dts/msm8916-thwc-jz02v10.dts`：`&gpu { status = "okay"; };`（其它机型未启用） |
+| 固件 | `firmware/adreno/a300_pm4.fw`、`a300_pfp.fw` → `/lib/firmware/qcom/` |
+| 模块参数 | `/etc/modprobe.d/msm-gpu-render-only.conf`：`options msm separate_gpu_kms=1` |
+| 开机加载 | `/etc/modules-load.d/msm-gpu.conf`：`msm` |
+| 用户态 | Mesa freedreno（`kgsl_dri.so`、`libEGL`、`libGLESv2`、`libgbm`、`mesa-utils`） |
+
+原理：主线 6.18 的 `msm.ko` 默认把 GPU 当作显示管线的一个 component，等 MDSS/MDP 主设备
+来绑定；`separate_gpu_kms=1` 让它走 `msm_gpu_probe()` 独立路径，不依赖显示控制器，
+直接生成 `/dev/dri/renderD128`。**需要刷入新编译的 `boot-*.img`**（旧 boot 里 gpu 节点仍
+是 `disabled`；只更新 rootfs 不会生效）。刷完后验证：
+
+```sh
+ls -l /dev/dri/                                  # 应有 renderD128（无 cardX 也可能）
+cat /sys/class/drm/renderD128/device/uevent       # DRIVER=adreno / qcom,adreno-306.0
+EGL_PLATFORM=gbm eglinfo | grep -i -E 'renderer|version'   # FD307 / OpenGL ES 3.0
+```
+
+注意：
+
+- 只能离屏渲染（EGL surfaceless / GBM / OpenGL ES 3.0），没有 KMS、没有显示输出；
+  它和 Venus 硬解码（`/dev/video*`）是独立单元，GPU 只支持 RGB 格式，不直接产出 NV12。
+- **不要在 render-only 模式下 `rmmod msm`**：`msm_drm_uninit()` 在 `kms == NULL` 时保护不全，
+  卸载会导致空指针崩溃，只能重启恢复。
+- 464MB 内存下别拿它跑重负载；它是把渲染/合成从 CPU 卸到 1W 级 GPU 用的。
+- 参考与实测来源：`Evsdrg/UFI-debian-new-kernel`（UFI103s 7.2.9）；本机驱动路径用主线
+  6.18 原生 `separate_gpu_kms`，不需要 5.15 时代的 headless patch。
+
 ## 4G / 插卡
 
 镜像保留 4G 能力：`modemmanager`、`libqmi-utils`、`libmbim-utils`、`rmtfs` 已装，
@@ -339,14 +449,14 @@ scp WCNSS_qcom_wlan_nv.bin root@192.168.100.1:/lib/firmware/wlan/prima/
 
 ## 构建
 
-Actions 页面上两个对称入口（Debian / Ubuntu 输入相同：机型 / 内核系列 / 是否发布 / 构建机），
-外加一个 Arch 支线入口：
+Actions 页面上两个对称入口（Debian / Ubuntu 输入相同：机型 / 内核系列 / **可选软件 `software`** /
+是否发布 / 构建机），外加一个 Arch 支线入口（`kver_major` / `software` / `upload`）：
 
 | 入口 | 文件 | 说明 |
 | --- | --- | --- |
 | `Build_MSM8916_Debian` | `build-debian.yml` | 固定 distro=debian |
 | `Build_MSM8916_Ubuntu` | `build-ubuntu.yml` | 固定 distro=ubuntu |
-| `Build_MSM8916_Arch` | `build-arch.yml` | Arch Linux ARM 支线，固定 jz02v10；输入 内核系列 / 是否发布 |
+| `Build_MSM8916_Arch` | `build-arch.yml` | Arch Linux ARM 支线，固定 jz02v10；输入 内核系列 / 可选软件 / 是否发布 |
 | `Update_upstream_release` | `update-upstream.yml` | 每周探测上游稳定版，不编译 |
 | `Build_bootloader` | `build-bootloader.yml` | 自建 lk1st / lk2nd，产物走 artifact，不发 Release |
 
@@ -355,6 +465,11 @@ Arch 支线是独立的 `build-arch.yml` + `scripts/build-rootfs-arch.sh`，只�
 
 想同时出 Debian 和 Ubuntu 就分别点两次，会并行跑。发布产物带 `Debian13` / `Ubuntu2604` / `Arch`
 前缀，如 `MSM8916-Debian13-37`、`MSM8916-Ubuntu2604-12`、`MSM8916-Arch-10`。
+
+**可选软件怎么选**：`software` 默认 `default`（核心 `base gpu cockpit cli`）；填 `all` 装全部；
+或按上面「软件清单与可选软件」里的 ID 逗号拼接，例如 `docker,samba,aria2,typecho,glances`。
+未选的软件不会进镜像；静态二进制只在被选中时下载。选得越多 rootfs 越大，构建时也会按所选
+软件做完整性断言。改 `software` 不会让内核缓存失效（内核与用户态解耦）。
 
 内核只编一次、之后复用：`out/kernel` 按「内核版本 + defconfig + fragment + 机型表 +
 dts + 补丁 + 构建脚本」的哈希做 `actions/cache`，输入没变就**直接跳过编译**
@@ -376,7 +491,9 @@ dts + 补丁 + 构建脚本」的哈希做 `actions/cache`，输入没变就**�
 - **4G 用不了**：本机 aboot 屏蔽了 modem；换未屏蔽机型 + 自备基带固件，步骤见「4G / 插卡」
 - **USB 取电**：拔掉即断电，无电池，不能被 WOL 唤醒
 - **内存 464MB**：qBittorrent、FileBrowser、mihomo 别长期同时开；第三方面板（1Panel 约 100MB / CasaOS 约 190MB）一次只开一个
+- **GPU**：仅 `jz02v10` 启用，render-only 无显示输出；`rmmod msm` 会崩；必须刷入新 `boot.img` 才生效
 - **Arch 支线（PoC）**：仅 `jz02v10`、未上真机验证；不支持 rmtfs/qrtr、exFAT；包为滚动版，构建不可复现
+- **可选软件**：默认核心不再包含 Docker / 各文件共享 / 下载 / 博客 / 代理等；需要时在构建工作流 `software` 里选对应 ID，或刷后在设备上 `apt install`（源与核心依赖是完整的）
 
 ## 许可证
 

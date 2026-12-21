@@ -106,15 +106,20 @@ def packages(selected: list[dict], distro: str) -> list[str]:
 
 
 def markdown(rows: list[dict]) -> str:
+    def pkgs(items: list[str]) -> str:
+        return ", ".join(f"`{x}`" for x in items) if items else "—（静态二进制/脚本）"
+
     lines = [
-        "| ID | 默认 | 分类 | 软件 | Debian / Ubuntu | Arch Linux ARM | 说明 |",
+        "| ID | 默认 | 分类 | 软件 | Debian / Ubuntu 包 | Arch 包 | 说明 |",
         "| --- | --- | --- | --- | --- | --- | --- |",
     ]
     for r in rows:
-        deb = ", ".join(f"`{p}`" for p in r["pkgs"]["debian"]) or "静态二进制/脚本"
-        arch = ", ".join(f"`{p}`" for p in r["pkgs"]["arch"]) or "静态二进制/脚本"
+        deb = pkgs(r["pkgs"]["debian"])
+        if r["pkgs"]["ubuntu"] != r["pkgs"]["debian"]:
+            deb = f"Debian: {deb}<br>Ubuntu: {pkgs(r['pkgs']['ubuntu'])}"
+        arch = pkgs(r["pkgs"]["arch"])
         lines.append(
-            f"| `{r['id']}` | {'是' if r['default'] else '否（可选）'} | {r['group']} | {r['name']} | {deb} | {arch} | {r['desc']} |"
+            f"| `{r['id']}` | {'是（核心）' if r['default'] else '否（可选）'} | {r['group']} | {r['name']} | {deb} | {arch} | {r['desc']} |"
         )
     return "\n".join(lines)
 

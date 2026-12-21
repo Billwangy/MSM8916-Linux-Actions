@@ -1,8 +1,9 @@
 # Arch Linux ARM 支线（PoC）：包映射与改造点清单
 
 > 状态：PoC 已打通构建并接入 Release 发布（tag `MSM8916-Arch-<run_number>`）。范围限定为
-> **jz02v10 单机型**、**只支持原生 arm64 runner**。主线 Debian / Ubuntu 的构建入口与 rootfs
-> 脚本保持原样；本支线新增独立文件，只对两处共用文件做向后兼容的增量修改（见「对主线的增量改动」）。
+> **jz02v10 单机型**、**只支持原生 arm64 runner**。与主线共用 `config/software.conf`
+> 软件清单与 `software` 可选软件输入（见第 6 节）；本支线主体仍是新增独立文件，只对共用
+> 文件做向后兼容的增量修改（见「对主线的增量改动」）。
 
 ## 1. 事实基线
 
@@ -90,7 +91,9 @@
 | 4G/rmtfs | 启用 rmtfs | 无 rmtfs 包，`systemctl enable` 容错跳过；ModemManager 保留 | 已知差异 |
 | 备份恢复 | `dpkg --get-selections` / apt 还原 | 共用脚本在 Arch 上自动退化为「只备份文件，不还原包列表」；文档注明 | 已知限制 |
 | 文档/help | 写 Debian/Ubuntu 命令（apt 等） | 使用说明仍是主线内容；PoC 在本文档写 Arch 差异，不改共用使用说明 | 已知限制 |
-| 工作流 | `build-debian.yml` / `build-ubuntu.yml` 走 `build-image.yml` | 新增独立 `build-arch.yml`（复用同一 kernel cache key；`publish` job 发布到 Release，tag `MSM8916-Arch-<run_number>`，`upload` 输入可关） | 已实现 |
+| 工作流 | `build-debian.yml` / `build-ubuntu.yml` 走 `build-image.yml` | 新增独立 `build-arch.yml`（复用同一 kernel cache key；`publish` job 发布到 Release，tag `MSM8916-Arch-<run_number>`，`upload` 输入可关；`software` 输入透传，同主线） | 已实现 |
+| GPU | 主线选择性装 Mesa freedreno + 固件 + modprobe | `want gpu` 时同主线复制 `a300_pm4/pfp.fw`、断言 `find usr/lib -name kgsl_dri.so` 与 `libEGL.so.1`/`libGLESv2.so.2`；包为 `mesa libdrm mesa-utils` | 已实现 |
+| 可选软件 | `software` 输入选 ID | `build-rootfs-arch.sh` 解析 `SOFTWARE_IDS`/`want`，`pacman` 包与静态二进制、nginx/docker/glances 配置均按选择安装；末尾 `pacman -Dk` 断言依赖完整 | 已实现 |
 | 镜像说明 | `assemble-image.sh` 默认写 Debian | 给 `assemble-image.sh` 加 `arch` 分支（OS/Label/Docker 文案），Debian/Ubuntu 分支保持原样 | 已实现 |
 
 ## 4. 对主线的增量改动（必须保持 Debian/Ubuntu 行为不变）
@@ -133,3 +136,23 @@ artifact `image-arch-rolling-jz02v10`（约 694MB，zip）：`rootfs-...img.zst`
 - 4G 的 `rmtfs`/`qrtr-tools`、exFAT 挂载暂不支持；`msm8916-backup/restore` 的 apt 包清单在 Arch 上不生效。
 - 使用说明/MOTD/help 仍沿用主线内容（apt 命令等），后续再按发行版分叉文档。
 - Release 产物命名与主线一致为 prerelease；`upload=false` 时只上传 artifact 不发布。
+
+## 6. 软件清单与可选软件（`software` 输入）
+
+Arch 支线与主线（Debian / Ubuntu）**共用**唯一来源 `config/software.conf` 与
+`scripts/software.py`：每项 8 列 `id|默认|分类|名称|Debian 包|Ubuntu 包(=同 Debian)|
+Arch 包|说明`，共 18 项。默认只装核心 4 项 `base`、`gpu`、`cockpit`、`cli`；其余 14 项
+（`glances`、`docker`、`samba`、`aria2`、`qbittorrent`、`syncthing`、`typecho`、`dufs`、
+`filebrowser`、`cloudflared`、`frpc`、`mihomo`、`simadmin`、`fn-knock`）为可选。
+
+- 构建入口 `Build_MSM8916_Arch` 的 `software` 输入：`default`（核心）/ `all`（全部）/
+  逗号分隔 ID（核心 + 指定可选，如 `docker,samba,glances`）。
+- `scripts/build-rootfs-arch.sh` 用 `software.py --distro arch --selection "$SOFTWARE" --shell`
+  得到 `SOFTWARE_PKGS` / `SOFTWARE_IDS` / `SOFTWARE_NAMES`；`PKGS_ARCH` 由清单生成，静态
+  二进制（yazi/ya、ouch、dufs、cloudflared、frpc、mihomo、filebrowser、aria2+AriaNg、
+  typecho、simadmin、fn-knock）与 nginx/docker/glances 的配置只在 `want <id>` 时安装。
+- Arch 包列全部经华为云 Arch Linux ARM 索引预检（核心 + 可选合计 91 个包）；工具名差异
+  （如 `fd`、`poppler`、`wol`）见上表。构建末尾 `sudo chroot "$OUT" pacman -Dk` 校验依赖完整。
+- 镜像 `*.INFO.txt` 的「软件选择 / 包含软件 / 可选服务」跟随所选 ID 生成。
+- 说明：主线与 Arch 的 `overlay` 模板（`svc` 表、nginx 站点、modprobe/modules-load 等）
+  始终打包，未选的软件只是不装包，以后手动装包可直接沿用配置。
