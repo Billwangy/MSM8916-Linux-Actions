@@ -307,8 +307,10 @@ if want gpu; then
   for f in a300_pm4.fw a300_pfp.fw; do
     sudo test -f "$FWROOT_GPU/qcom/$f" || { echo "::error::缺少 Adreno 固件 /lib/firmware/qcom/$f"; exit 1; }
   done
-  for f in usr/lib/aarch64-linux-gnu/dri/kgsl_dri.so usr/lib/aarch64-linux-gnu/libEGL.so.1            usr/lib/aarch64-linux-gnu/libGLESv2.so.2 usr/bin/eglinfo; do
-    sudo test -e "$OUT/$f" || { echo "::error::GPU 用户态缺 $f（Mesa freedreno / EGL / GLES 没装上？）"; exit 1; }
+  for f in usr/lib/aarch64-linux-gnu/dri/kgsl_dri.so usr/lib/aarch64-linux-gnu/libEGL.so.1 \
+           usr/lib/aarch64-linux-gnu/libGLESv2.so.2 usr/bin/eglinfo; do
+    # eglinfo 在 Ubuntu 是 alternatives 绝对软链，宿主上 -e 会跟随失败，用 -e 或 -L 认对象本身
+    sudo test -e "$OUT/$f" || sudo test -L "$OUT/$f" || { echo "::error::GPU 用户态缺 $f（Mesa freedreno / EGL / GLES 没装上？）"; exit 1; }
   done
   echo "  ✓ Adreno a300_pm4/pfp 固件 + Mesa freedreno（kgsl_dri.so）"
 fi
@@ -406,7 +408,9 @@ if want cli; then
            usr/bin/resvg usr/bin/git usr/bin/rg usr/bin/fzf usr/bin/zoxide usr/bin/glow; do
     sudo test -x "$OUT/$b" || { echo "::error::rootfs 里缺 $b（命令行套件没装上？）"; exit 1; }
   done
-  [ -x "$OUT/usr/local/bin/fd" ] || sudo test -x "$OUT/usr/bin/fd" || { echo "::error::缺 fd 命令"; exit 1; }
+  # Debian/Ubuntu 的 fd 是 /usr/local/bin/fd -> /usr/bin/fdfind（绝对软链）；宿主上 -x 跟随不到，用 -L 认链接
+  sudo test -L "$OUT/usr/local/bin/fd" || sudo test -x "$OUT/usr/local/bin/fd" || sudo test -x "$OUT/usr/bin/fd" \
+    || { echo "::error::缺 fd 命令"; exit 1; }
   echo "  ✓ 命令行套件（yazi/ya、ouch、git、fd、rg、fzf、zoxide、glow、btop、cmatrix 等）"
 fi
 
