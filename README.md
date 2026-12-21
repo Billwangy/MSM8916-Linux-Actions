@@ -4,14 +4,11 @@
 
 ## 固件内容
 
-- 默认核心：`base` + `gpu` + `cli` + `docker`；工作流 `software` 输入可选 `default`（核心）、`all`（全部）或逗号分隔 ID
-- 入口：USB 网卡 `192.168.100.1` + USB 串口；WiFi 热点 `MSM8916-Ninethree`（密码 `12345678`）；USB 主机模式 + 热点/NAT
-- 功能：GPU 离屏渲染与 Venus 视频硬解/硬编（仅 `jz02v10`）、蓝牙（板载/外接，默认关）、磁盘自动扩容、zram、外接存储自动挂载、4G 用户态、apt / pacman 源
-- 账号：`root` / `12345678`、`user` / `12345678`（可 sudo），首次登录建议 `passwd`
+默认核心：`base` + `gpu` + `cli` + `docker`。含 USB 网卡与串口、WiFi 热点/NAT、GPU 与 Venus（仅 `jz02v10`）、蓝牙（默认关）、磁盘自动扩容、zram、外接存储自动挂载、4G 用户态与完整软件源。
 
 ## 软件清单
 
-未选中的软件不安装，对应服务不出现在 `svc list` 中；所有服务默认不启动。
+`software` 输入可选 `default`（核心）、`all`（全部）或逗号分隔 ID；未选中的软件不安装，对应服务不出现在 `svc list` 中。所有服务默认不启动。
 
 | 软件 | 说明 | 端口 / 入口 |
 | --- | --- | --- |
@@ -67,32 +64,27 @@ Arch 支线将 rootfs 换成 `rootfs-msm8916-arch-rolling-jz02v10.img.zst`；引
 | USB 网卡 | 设备 `192.168.100.1` | 电脑自动获取 `192.168.100.10-254` |
 | WiFi 热点 | `192.168.101.1` | SSID `MSM8916-Ninethree`，密码 `12345678`，客户端 `192.168.101.10-100` |
 | USB 串口 | 电脑 COM 口 | 网络故障时兜底 |
-| USB 主机模式 | 从路由器 DHCP 获取地址 | `usb-mode host` 切换 |
 
 ```sh
-svc list / up <服务> / down <服务> / where <服务> / open <服务> / logs <服务>
-docker-mode on|off|status ; dpanel up|down|logs|update
-bluetooth-mode on|off|status
-wifi-mode ap|client ; wifi-relay set <名称> <密码> / on / off
-usb-mode host|device [--temp]
+svc list / up <服务> / down <服务> / where|open|logs <服务>
 temp ; wol add nas <MAC> ; wol nas
 fw status|on|keep|off
 msm8916-backup / -restore ; msm8916-help
 ```
 
-`svc up` 启动服务并设为自启，`svc down` 停止并取消。Docker 默认关闭，`docker-mode on` 开启并自启；1Panel、CasaOS 等第三方面板未预装，464MB 内存一次只运行一个。
+`svc up` 启动并设自启，`svc down` 停止并取消。Docker 默认关闭：`docker-mode on|off|status` 开关，`dpanel up|down|logs|update` 管理面板。
 
 ## 功能用法
 
 ### USB 主机模式
 
-`usb-mode host` 切换（重启保持，`--temp` 仅本次）。支持 RTL8152/8153、SR9900A/9700/9800、AX8817x/88179、SMSC 75xx/95xx 网卡，插入后自动 DHCP。供电约 500mA，大功率设备需带供电扩展坞；主机模式下勿在 `nmtui` 停用有线网口，`wlan0` 由 hostapd 管理，勿在 `nmtui` 操作。
+`usb-mode host` 切换（重启保持，`--temp` 仅本次），网口从路由器 DHCP 取地址。支持 RTL8152/8153、SR9900x、AX8817x/88179、SMSC 75xx/95xx 网卡，插入后自动连接。供电约 500mA，大功率设备需带供电扩展坞；主机模式下勿停用有线网口，`wlan0` 由 hostapd 管理，勿在 `nmtui` 操作。
 
 ### WiFi 热点与中继
 
-热点开机自启；修改 `/etc/hostapd/wlan-ap.conf` 后执行 `systemctl restart wifi-ap`。仅支持 2.4G 20MHz，实测下行 24–35 Mbps、上行 48–59 Mbps；蓝灯表示有客户端连接。
+热点开机自启；改 `/etc/hostapd/wlan-ap.conf` 后 `systemctl restart wifi-ap`；`wifi-mode client` 关闭热点改用 `nmtui` 连路由器。仅 2.4G 20MHz，实测下行 24–35 Mbps、上行 48–59 Mbps；蓝灯表示有客户端。
 
-中继：`wifi-relay set <名称> <密码>` 后执行 `wifi-relay on`，热点保持并同时连上游；上游换信道时客户端会短暂掉线重连。
+中继：`wifi-relay set <名称> <密码>` 后 `wifi-relay on`，热点保持并同时连上游；上游换信道时客户端短暂掉线重连。
 
 ### 外接存储
 
@@ -109,8 +101,8 @@ EGL_PLATFORM=gbm eglinfo | grep -i -E 'renderer|version'
 
 实测：`FD307`，OpenGL 3.1 Core / OpenGL ES 3.0；离屏渲染 256×256 约 0.51 ms/帧、1024×1024 约 8.06 ms/帧（Mesa 26.0.3，加载后可用内存约 350MB）。
 
-- GPU 无显示输出、仅 RGB；**不要 `rmmod msm`**；GLES 3.0 应用异常可设 `MESA_GLES_VERSION_OVERRIDE=2.0`
-- Venus 需宽高 32 对齐（如 1280×736），ffmpeg 需 `-force_key_frames`；`ffmpeg`、`v4l-utils` 需自行安装
+- 无显示输出、仅 RGB；**不要 `rmmod msm`**；GLES 3.0 应用异常可设 `MESA_GLES_VERSION_OVERRIDE=2.0`
+- Venus 需宽高 32 对齐（如 1280×736），ffmpeg 需 `-force_key_frames`；用户态工具需自行安装
 
 ### 蓝牙
 
