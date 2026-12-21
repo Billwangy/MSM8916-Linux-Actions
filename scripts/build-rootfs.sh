@@ -97,50 +97,15 @@ fi
 log "mmdebstrap 构建 $DISTRO/$SUITE arm64 rootfs"
 rm -rf "$OUT"; mkdir -p "$OUT"
 
-# 包清单的取舍：512 MB 内存 / 4 GB eMMC，只装能用得上的。
-# 刻意不装：grub、initramfs 之外的引导件、桌面、文档包。
-PKGS="apt,systemd,systemd-sysv,udev,openssh-server,iproute2,iputils-ping,kmod,usbutils,e2fsprogs,sudo,ca-certificates,less,nano,procps,psmisc,sysfsutils,ethtool,net-tools,passwd,initramfs-tools,network-manager,dnsmasq-base,wpasupplicant,iw,wireless-regdb,rfkill,systemd-timesyncd,fastfetch,locales,modemmanager,libqmi-utils,libmbim-utils,rmtfs,systemd-zram-generator,docker.io,cockpit,cockpit-system,cockpit-networkmanager,cockpit-storaged,cockpit-sosreport,curl,wget,rsync,htop,qrtr-tools,hostapd"
-# 一体化服务（全部来自 Debian 官方源，arm64 原生）：
-#   samba            SMB 共享            smbd 常驻约 26MB
-#   aria2            下载引擎（配 AriaNg）11MB
-#   qbittorrent-nox  BT（中文 WebUI）    41MB
-#   syncthing        文件同步（中文）    14MB
-#   nginx + php-fpm  Typecho 的运行时（也是 AriaNg 的静态服务器）
-# 这些包都不大，但服务默认不启动 —— 464MB 内存全开必爆，用 svc 按需开。
-PKGS="$PKGS,samba,samba-common-bin,aria2,qbittorrent-nox,syncthing,nginx,php-fpm,php-sqlite3,php-mbstring,php-curl,php-xml,php-gd,unzip"
-# nftables 只给可选的 fw 防火墙用（默认关闭）；etherwake 是网络唤醒的发包工具
-PKGS="$PKGS,nftables,etherwake"
-# 命令行日常工具：编辑器（nano 在主列表里）、多窗口、文件类型识别、目录树、压缩包
-# btop（资源监控）与 cmatrix（代码雨）在 Debian main / Ubuntu universe 都有；
-# yazi 两个发行版仓库都没有，走 3.9 节的 GitHub aarch64-musl 静态包。
-# 用 vim-tiny 而不是 vim：完整 vim 要拉 vim-runtime（38MB），而这机器上
-# 就是改改配置文件、看看日志，tiny 够用（命令兼容，只是没有语法高亮和插件）。
-PKGS="$PKGS,vim-tiny,tmux,file,tree,zip,ncdu,zstd,btop,cmatrix"
-# yazi 的预览/搜索依赖，都很小；缺了它们 yazi 只能预览纯文本：
-#   chafa          没有图形协议终端时的字符/色块图兜底
-#   7zip           压缩包预览（提供 /usr/bin/7z）
-#   poppler-utils  PDF 预览（pdftoppm）
-#   jq             JSON 预览
-#   resvg          SVG 预览
-PKGS="$PKGS,chafa,7zip,poppler-utils,jq,resvg"
-# 外接存储：本机内核只编了 ext4/vfat/f2fs，没有 exfat、ntfs3 模块，
-# 所以 exfat 与 NTFS 必须装用户态驱动；plocate 给「文件搜索」页做全盘索引。
-PKGS="$PKGS,exfat-fuse,ntfs-3g,plocate"
-# 系统监控 Web 面板。python3-jinja2 必须显式带：Ubuntu 的 glances 只把它放在
-# Recommends，而 mmdebstrap 不装 recommends，缺了它 `glances -w` 启动即报
-# "jinja2 must be installed to use Jinja2Templates" 并退出。
-# （Web UI 的静态文件也不在 deb 里，见下面 3.9 之后的补齐步骤）
-PKGS="$PKGS,glances,python3-jinja2"
-
-# Docker 的包在两个发行版里切法不同，写进同一个 PKGS 必有一个装不上：
-#   Debian 13    docker.io + docker-cli + docker-compose（三个包分开）
-#   Ubuntu 26.04 docker.io 自带 CLI（Provides: docker-cli，没有同名包），
-#                compose 叫 docker-compose-v2（Provides: docker-compose）
-# 对照真实索引核过：Ubuntu 里 docker-cli / docker-compose 这两个名字都不存在。
-case "$DISTRO" in
-  ubuntu) PKGS="$PKGS,docker-compose-v2,cockpit-files" ;;
-  *)      PKGS="$PKGS,docker-cli,docker-compose" ;;
-esac
+# 软件清单唯一来源：config/software.conf（README「软件清单」同源）
+#   default（默认）= 核心：base + gpu + cockpit + cli
+#   其它可选软件由工作流输入 software 指定（逗号分隔 ID，或 all；见 README）
+SOFTWARE="${SOFTWARE:-default}"
+SW_ENV=$(python3 "$REPO/scripts/software.py" --distro "$DISTRO" --selection "$SOFTWARE" --shell) || exit 1
+eval "$SW_ENV"
+want() { case " $SOFTWARE_IDS " in *" $1 "*) return 0;; esac; return 1; }
+log "软件选择：$SOFTWARE → $SOFTWARE_IDS（$SOFTWARE_COUNT 项）"
+PKGS="$SOFTWARE_PKGS"
 
 # 包名预检：一个名字写错就会在 apt 阶段白跑几分钟。
 # （#33 就是栽在 docker-compose-v2 / cockpit-files 这两个不存在的包名上）
@@ -330,12 +295,30 @@ if [ -d "$REPO/firmware/wcnss" ]; then
   [ "$n" -ge 9 ] || { echo "::error::WCNSS 固件不全，WiFi 起不来"; exit 1; }
 fi
 
-# ---- 3.7 fn-knock（用户要求默认预装）----
-if [ "${WITH_FN_KNOCK:-true}" = "true" ]; then
+# ---- 3.65 Adreno 306 GPU 固件 + Mesa freedreno（核心软件 gpu）----
+if want gpu; then
+  log "安装 Adreno 306 GPU 固件与用户态断言"
+  LIBREAL_GPU=$(sudo chroot "$OUT" readlink -f /lib 2>/dev/null || echo /lib)
+  FWROOT_GPU="$OUT${LIBREAL_GPU}/firmware"
+  sudo mkdir -p "$FWROOT_GPU/qcom"
+  if [ -d "$REPO/firmware/adreno" ]; then
+    sudo cp -f "$REPO/firmware/adreno/"a300_*.fw "$FWROOT_GPU/qcom/"
+  fi
+  for f in a300_pm4.fw a300_pfp.fw; do
+    sudo test -f "$FWROOT_GPU/qcom/$f" || { echo "::error::缺少 Adreno 固件 /lib/firmware/qcom/$f"; exit 1; }
+  done
+  for f in usr/lib/aarch64-linux-gnu/dri/kgsl_dri.so usr/lib/aarch64-linux-gnu/libEGL.so.1            usr/lib/aarch64-linux-gnu/libGLESv2.so.2 usr/bin/eglinfo; do
+    sudo test -e "$OUT/$f" || { echo "::error::GPU 用户态缺 $f（Mesa freedreno / EGL / GLES 没装上？）"; exit 1; }
+  done
+  echo "  ✓ Adreno a300_pm4/pfp 固件 + Mesa freedreno（kgsl_dri.so）"
+fi
+
+# ---- 3.7 fn-knock（可选软件 fn-knock）----
+if want fn-knock; then
   log "预装 fn-knock"
   OUT="$OUT" REPO="$REPO" bash "$REPO/scripts/install-fn-knock.sh"
 else
-  echo "  按参数跳过 fn-knock"
+  echo "  跳过 fn-knock（未选择）"
 fi
 
 # 注意：Cockpit 两个自写插件（ports / docker）的存在性检查**不在这里**。
@@ -347,20 +330,15 @@ fi
 # 用下面的脚本单独取。suite 名由调用方传进去，换 Debian 大版本时不用改这里。
 # Ubuntu 26.04：universe 里就有，已经写进 PKGS，这里跳过 —— 不然会去
 #   <ubuntu 镜像>/dists/<suite>-backports 上找 Debian 的套件名，必然 404。
-if [ "$DISTRO" = "debian" ] && [ "${WITH_COCKPIT_FILES:-true}" = "true" ]; then
-  log "安装 cockpit-files（backports）"
-  OUT="$OUT" MIRROR="$MIRROR" bash "$REPO/scripts/install-backports-deb.sh" cockpit-files "${SUITE}-backports" || \
-    echo "::warning::cockpit-files 安装失败，Cockpit 少了文件管理页（不影响其它功能）"
-fi
-# Ubuntu 是从 universe 直接装进 PKGS 的，但这里要真断言一下：
-# 之前注释写着"已经写进 PKGS"，实际 case 分支里漏了，于是 Ubuntu #3/#4 的
-# Cockpit 少了「文件」页，而构建全绿 —— 注释和代码不一致是最难查的那种。
-if [ "$DISTRO" = "ubuntu" ]; then
-  if [ -d "$OUT/usr/share/cockpit/files" ]; then
+if want cockpit; then
+  if [ "$DISTRO" = "debian" ]; then
+    log "安装 cockpit-files（backports）"
+    OUT="$OUT" MIRROR="$MIRROR" bash "$REPO/scripts/install-backports-deb.sh" cockpit-files "${SUITE}-backports" || \
+      echo "::warning::cockpit-files 安装失败，Cockpit 少了文件管理页（不影响其它功能）"
+  elif [ "$DISTRO" = "ubuntu" ]; then
+    # Ubuntu 的 cockpit-files 在 universe，直接进 PKGS，这里真断言一下
+    [ -d "$OUT/usr/share/cockpit/files" ] || { echo "::error::Ubuntu 上没有 /usr/share/cockpit/files，Cockpit 缺「文件」页"; exit 1; }
     echo "  ✓ cockpit-files 已就位（/usr/share/cockpit/files）"
-  else
-    echo "::error::Ubuntu 上没有 /usr/share/cockpit/files，Cockpit 缺「文件」页（PKGS 里的 cockpit-files 没装上）"
-    exit 1
   fi
 fi
 
@@ -372,73 +350,144 @@ fi
 #
 # 想装回来的话：手动执行 scripts/install-cockpit-dockermanager.sh
 
-# ---- 3.9 一体化服务：官方静态二进制 ----
-# dufs / cloudflared / frpc / mihomo / FileBrowser / AriaNg / Zashboard
-# 这些都不在 Debian 源里，官方只发 Release 资产。版本号全部写死 —— 用 latest
-# 会让「同一个 commit 编出不同镜像」，出问题没法复现。
-log "安装一体化服务的官方二进制"
+# ---- 3.9 官方静态二进制（按所选软件安装）----
+# dufs / cloudflared / frpc / mihomo / FileBrowser / AriaNg / Zashboard / Typecho /
+# yazi / ouch / SimAdmin 都不在 apt 源里，官方只发 Release 资产。版本号全部写死 ——
+# 用 latest 会让「同一个 commit 编出不同镜像」，出问题没法复现。
+log "安装官方静态二进制（按所选软件）"
 svc_tmp=/tmp/svcpkg
 sudo rm -rf "$svc_tmp"; mkdir -p "$svc_tmp"
 fetch() {  # $1=url  $2=输出文件
     curl -fsSL --retry 3 --retry-delay 2 -m 300 -o "$2" "$1" || {
         echo "::error::下载失败：$1"; exit 1; }
 }
-GB=https://github.com
-
-fetch "$GB/sigoden/dufs/releases/download/v0.47.0/dufs-v0.47.0-aarch64-unknown-linux-musl.tar.gz" "$svc_tmp/dufs.tgz"
-fetch "$GB/cloudflare/cloudflared/releases/download/2026.12.0/cloudflared-linux-arm64" "$svc_tmp/cloudflared"
-fetch "$GB/fatedier/frp/releases/download/v0.72.0/frp_0.72.0_linux_arm64.tar.gz" "$svc_tmp/frp.tgz"
-fetch "$GB/MetaCubeX/mihomo/releases/download/v1.19.34/mihomo-linux-arm64-v1.19.34.gz" "$svc_tmp/mihomo.gz"
-fetch "$GB/gtsteffaniak/filebrowser/releases/download/v2.1.0-stable/linux-arm64-filebrowser" "$svc_tmp/filebrowser"
-fetch "$GB/mayswind/AriaNg/releases/download/1.3.15/AriaNg-1.3.15.zip" "$svc_tmp/ariang.zip"
-fetch "$GB/Zephyruso/zashboard/releases/download/v3.30.0/dist-no-fonts.zip" "$svc_tmp/zashboard.zip"
-fetch "$GB/typecho/typecho/releases/download/v1.3.0/typecho.zip" "$svc_tmp/typecho.zip"
-fetch "$GB/sxyazi/yazi/releases/download/v26.9.1/yazi-aarch64-unknown-linux-musl.zip" "$svc_tmp/yazi.zip"
-
-# 上游 tar 包的内层目录名不稳定：dufs 是 `tar -czf x.tar.gz *`（二进制直接在根），
-# frp 是 `frp_0.72.0_linux_arm64/`，改版本号就变。所以一律 find 定位，不写死路径。
+# 上游 tar 包的内层目录名不稳定：dufs 二进制直接在根，ouch/frp 带版本目录。
+# 一律用 find 定位，不写死路径。
 untar_pick() {  # $1=tarball $2=要取的文件名 → 结果放 $P
     d="$svc_tmp/x.$$"; mkdir -p "$d"
     tar xzf "$1" -C "$d" || { echo "::error::解包失败 $1"; exit 1; }
-    P=$(find "$d" -maxdepth 2 -type f -name "$2" | head -1)
+    P=$(find "$d" -maxdepth 3 -type f -name "$2" | head -1)
     [ -n "$P" ] || { echo "::error::$1 里找不到 $2"; exit 1; }
 }
-# dufs
-sudo mkdir -p "$OUT/opt/dufs"
-untar_pick "$svc_tmp/dufs.tgz" dufs
-sudo install -m 755 "$P" "$OUT/opt/dufs/dufs"
-# cloudflared
-sudo mkdir -p "$OUT/opt/cloudflared"
-sudo install -m 755 "$svc_tmp/cloudflared" "$OUT/opt/cloudflared/cloudflared"
-# frpc / frps
-sudo mkdir -p "$OUT/opt/frp"
-untar_pick "$svc_tmp/frp.tgz" frpc
-sudo install -m 755 "$P" "$OUT/opt/frp/frpc"
-untar_pick "$svc_tmp/frp.tgz" frps
-sudo install -m 755 "$P" "$OUT/opt/frp/frps"
-# mihomo
-sudo mkdir -p "$OUT/opt/mihomo"
-gunzip -f "$svc_tmp/mihomo.gz"
-sudo install -m 755 "$svc_tmp/mihomo" "$OUT/opt/mihomo/mihomo"
-# FileBrowser（Quantum 分支）
-sudo mkdir -p "$OUT/opt/filebrowser"
-sudo install -m 755 "$svc_tmp/filebrowser" "$OUT/opt/filebrowser/filebrowser"
-# AriaNg 静态页
-sudo mkdir -p "$OUT/opt/ariang"
-unzip -q -o "$svc_tmp/ariang.zip" -d "$svc_tmp/ariang"
-# 上游的 zip 有时把文件套一层目录，有时不套 —— 两种都要能处理
-if [ -f "$svc_tmp/ariang/index.html" ]; then
-    aria_src="$svc_tmp/ariang"
-else
-    aria_src=$(dirname "$(find "$svc_tmp/ariang" -maxdepth 2 -name index.html | head -1)")
+# 真的能跑才算数：静态二进制的架构不对（比如下成 amd64）也要能跑起来才暴露。
+# ELF 的 e_machine 在偏移 18，aarch64 = 0xB7。
+chk_arch() {
+    f="$1"
+    [ -x "$f" ] || { echo "::error::${f#$OUT/} 没有可执行位"; exit 1; }
+    mag=$(od -An -tx1 -j0 -N4 "$f" | tr -d ' \n')
+    mach=$(od -An -tx1 -j18 -N2 "$f" | tr -d ' \n')
+    [ "$mag" = "7f454c46" ] || { echo "::error::${f#$OUT/} 不是 ELF"; exit 1; }
+    [ "$mach" = "b700" ] || { echo "::error::${f#$OUT/} 不是 aarch64（e_machine=$mach，amd64 是 3e00）"; exit 1; }
+}
+GB=https://github.com
+mkdir -p "$OUT/usr/local/bin"
+
+# ---- cli：yazi/ya + ouch 静态包 ----
+if want cli; then
+  fetch "$GB/sxyazi/yazi/releases/download/v26.9.1/yazi-aarch64-unknown-linux-musl.zip" "$svc_tmp/yazi.zip"
+  mkdir -p "$svc_tmp/yazi"
+  unzip -q -o "$svc_tmp/yazi.zip" -d "$svc_tmp/yazi"
+  yazi_bin=$(find "$svc_tmp/yazi" -maxdepth 3 -type f -name yazi | head -1)
+  ya_bin=$(find "$svc_tmp/yazi" -maxdepth 3 -type f -name ya | head -1)
+  [ -n "$yazi_bin" ] && [ -n "$ya_bin" ] || { echo "::error::yazi 压缩包里找不到 yazi / ya"; exit 1; }
+  sudo install -m 755 "$yazi_bin" "$OUT/usr/local/bin/yazi"
+  sudo install -m 755 "$ya_bin" "$OUT/usr/local/bin/ya"
+  chk_arch "$OUT/usr/local/bin/yazi"; chk_arch "$OUT/usr/local/bin/ya"
+  # ouch 0.8.3（musl 静态）：yazi 的压缩包预览/解压、以及 C 键压缩用
+  fetch "$GB/ouch-org/ouch/releases/download/0.8.3/ouch-aarch64-unknown-linux-musl.tar.gz" "$svc_tmp/ouch.tgz"
+  untar_pick "$svc_tmp/ouch.tgz" ouch
+  sudo install -m 755 "$P" "$OUT/usr/local/bin/ouch"
+  chk_arch "$OUT/usr/local/bin/ouch"
+  # Debian/Ubuntu 的 fd 命令叫 fdfind；统一补一个 fd 软链（Arch 本身就带 fd）
+  if [ -x "$OUT/usr/bin/fdfind" ] && [ ! -e "$OUT/usr/bin/fd" ] && [ ! -e "$OUT/usr/local/bin/fd" ]; then
+    sudo ln -sf /usr/bin/fdfind "$OUT/usr/local/bin/fd"
+  fi
+  for b in usr/bin/btop usr/bin/cmatrix usr/bin/chafa usr/bin/7z usr/bin/pdftoppm usr/bin/jq \
+           usr/bin/resvg usr/bin/git usr/bin/rg usr/bin/fzf usr/bin/zoxide usr/bin/glow; do
+    sudo test -x "$OUT/$b" || { echo "::error::rootfs 里缺 $b（命令行套件没装上？）"; exit 1; }
+  done
+  [ -x "$OUT/usr/local/bin/fd" ] || sudo test -x "$OUT/usr/bin/fd" || { echo "::error::缺 fd 命令"; exit 1; }
+  echo "  ✓ 命令行套件（yazi/ya、ouch、git、fd、rg、fzf、zoxide、glow、btop、cmatrix 等）"
 fi
-sudo cp -a "$aria_src/." "$OUT/opt/ariang/"
-# 让 AriaNg 首次打开就自动连上本机 aria2：默认 RPC 是 127.0.0.1:6800（连的是
-# 浏览器本机）且不带密钥，不设置会在页面里报 RPC 连接失败。这里往 index.html
-# 注入一小段脚本：没有 hash 时自动走 AriaNg 官方的 #!/settings/rpc/set 路由，
-# 把 RPC 设为 <当前主机>:6800/jsonrpc、密钥 base64(与 aria2.conf 的 rpc-secret 一致)。
-[ -f "$OUT/opt/ariang/index.html" ] || { echo "::error::AriaNg index.html 缺失"; exit 1; }
-sudo python3 - "$OUT/opt/ariang/index.html" <<'PY'
+
+# ---- dufs ----
+if want dufs; then
+  fetch "$GB/sigoden/dufs/releases/download/v0.47.0/dufs-v0.47.0-aarch64-unknown-linux-musl.tar.gz" "$svc_tmp/dufs.tgz"
+  sudo mkdir -p "$OUT/opt/dufs"
+  untar_pick "$svc_tmp/dufs.tgz" dufs
+  sudo install -m 755 "$P" "$OUT/opt/dufs/dufs"
+  chk_arch "$OUT/opt/dufs/dufs"
+  echo "  ✓ dufs"
+fi
+
+# ---- cloudflared ----
+if want cloudflared; then
+  fetch "$GB/cloudflare/cloudflared/releases/download/2026.12.0/cloudflared-linux-arm64" "$svc_tmp/cloudflared"
+  sudo mkdir -p "$OUT/opt/cloudflared"
+  sudo install -m 755 "$svc_tmp/cloudflared" "$OUT/opt/cloudflared/cloudflared"
+  chk_arch "$OUT/opt/cloudflared/cloudflared"
+  echo "  ✓ cloudflared"
+fi
+
+# ---- frpc / frps ----
+if want frpc; then
+  fetch "$GB/fatedier/frp/releases/download/v0.72.0/frp_0.72.0_linux_arm64.tar.gz" "$svc_tmp/frp.tgz"
+  sudo mkdir -p "$OUT/opt/frp"
+  untar_pick "$svc_tmp/frp.tgz" frpc
+  sudo install -m 755 "$P" "$OUT/opt/frp/frpc"
+  chk_arch "$OUT/opt/frp/frpc"
+  untar_pick "$svc_tmp/frp.tgz" frps
+  sudo install -m 755 "$P" "$OUT/opt/frp/frps"
+  chk_arch "$OUT/opt/frp/frps"
+  echo "  ✓ frpc / frps"
+fi
+
+# ---- mihomo + Zashboard ----
+if want mihomo; then
+  fetch "$GB/MetaCubeX/mihomo/releases/download/v1.19.34/mihomo-linux-arm64-v1.19.34.gz" "$svc_tmp/mihomo.gz"
+  sudo mkdir -p "$OUT/opt/mihomo"
+  gunzip -f "$svc_tmp/mihomo.gz"
+  sudo install -m 755 "$svc_tmp/mihomo" "$OUT/opt/mihomo/mihomo"
+  chk_arch "$OUT/opt/mihomo/mihomo"
+  fetch "$GB/Zephyruso/zashboard/releases/download/v3.30.0/dist-no-fonts.zip" "$svc_tmp/zashboard.zip"
+  # Zashboard 必须放在 mihomo 的「家目录」（/etc/mihomo）下：external-ui 要求子路径，
+  # 放 /opt 会被 "path is not subpath of home directory" 拒掉（#17 实测）。
+  sudo rm -rf "$OUT/etc/mihomo/ui"
+  sudo mkdir -p "$OUT/etc/mihomo/ui"
+  mkdir -p "$svc_tmp/zashboard"
+  unzip -q -o "$svc_tmp/zashboard.zip" -d "$svc_tmp/zashboard"
+  if [ -d "$svc_tmp/zashboard/dist" ]; then
+    sudo cp -a "$svc_tmp/zashboard/dist/." "$OUT/etc/mihomo/ui/"
+  else
+    sudo cp -a "$svc_tmp/zashboard/." "$OUT/etc/mihomo/ui/"
+  fi
+  [ -f "$OUT/etc/mihomo/ui/index.html" ] || { echo "::error::Zashboard 静态页缺少 index.html"; exit 1; }
+  echo "  ✓ mihomo + Zashboard"
+fi
+
+# ---- filebrowser ----
+if want filebrowser; then
+  fetch "$GB/gtsteffaniak/filebrowser/releases/download/v2.1.0-stable/linux-arm64-filebrowser" "$svc_tmp/filebrowser"
+  sudo mkdir -p "$OUT/opt/filebrowser"
+  sudo install -m 755 "$svc_tmp/filebrowser" "$OUT/opt/filebrowser/filebrowser"
+  chk_arch "$OUT/opt/filebrowser/filebrowser"
+  echo "  ✓ FileBrowser"
+fi
+
+# ---- aria2：AriaNg 静态页（注入自动 RPC）----
+if want aria2; then
+  fetch "$GB/mayswind/AriaNg/releases/download/1.3.15/AriaNg-1.3.15.zip" "$svc_tmp/ariang.zip"
+  sudo mkdir -p "$OUT/opt/ariang"
+  unzip -q -o "$svc_tmp/ariang.zip" -d "$svc_tmp/ariang"
+  # 上游 zip 有时套一层目录，有时不套，两种都处理
+  if [ -f "$svc_tmp/ariang/index.html" ]; then
+    aria_src="$svc_tmp/ariang"
+  else
+    aria_src=$(dirname "$(find "$svc_tmp/ariang" -maxdepth 2 -name index.html | head -1)")
+  fi
+  sudo cp -a "$aria_src/." "$OUT/opt/ariang/"
+  # 首次打开自动走 AriaNg 官方 RPC 设置路由：<当前主机>:6800/jsonrpc，密钥 base64(12345678)
+  sudo python3 - "$OUT/opt/ariang/index.html" <<'PY'
 import sys
 p = sys.argv[1]
 s = open(p, encoding="utf-8").read()
@@ -456,117 +505,75 @@ if marker not in s:
 else:
     print("AriaNg: 已有自动 RPC 配置")
 PY
-# Zashboard（dist-no-fonts，约 2.8MB）静态页 —— 必须放在 mihomo 的「家目录」里。
-# mihomo 校验 external-ui 必须是 -d 目录的子路径（或 SAFE_PATHS），
-# 放 /opt 会被 "path is not subpath of home directory" 直接拒掉（#17 实测）。
-# 服务用 `-d /etc/mihomo`，所以面板放 /etc/mihomo/ui，配置里写 external-ui: ui。
-# 上游 zip 内层目录是 dist/，index.html 要直接落在 ui/ 下。
-sudo rm -rf "$OUT/etc/mihomo/ui"
-sudo mkdir -p "$OUT/etc/mihomo/ui"
-mkdir -p "$svc_tmp/zashboard"
-unzip -q -o "$svc_tmp/zashboard.zip" -d "$svc_tmp/zashboard"
-if [ -d "$svc_tmp/zashboard/dist" ]; then
-    sudo cp -a "$svc_tmp/zashboard/dist/." "$OUT/etc/mihomo/ui/"
-else
-    sudo cp -a "$svc_tmp/zashboard/." "$OUT/etc/mihomo/ui/"
+  [ -f "$OUT/opt/ariang/index.html" ] || { echo "::error::AriaNg 静态页缺失"; exit 1; }
+  echo "  ✓ AriaNg 静态页"
 fi
-[ -f "$OUT/etc/mihomo/ui/index.html" ] || { echo "::error::Zashboard 静态页缺少 index.html"; exit 1; }
-# Typecho 程序文件
-sudo mkdir -p "$OUT/srv/typecho"
-mkdir -p "$svc_tmp/typecho"
-unzip -q -o "$svc_tmp/typecho.zip" -d "$svc_tmp/typecho"
-if [ -f "$svc_tmp/typecho/index.php" ]; then
+
+# ---- typecho 程序文件 ----
+if want typecho; then
+  fetch "$GB/typecho/typecho/releases/download/v1.3.0/typecho.zip" "$svc_tmp/typecho.zip"
+  sudo mkdir -p "$OUT/srv/typecho"
+  mkdir -p "$svc_tmp/typecho"
+  unzip -q -o "$svc_tmp/typecho.zip" -d "$svc_tmp/typecho"
+  if [ -f "$svc_tmp/typecho/index.php" ]; then
     tc_src="$svc_tmp/typecho"
-else
+  else
     tc_src=$(dirname "$(find "$svc_tmp/typecho" -maxdepth 2 -name index.php | head -1)")
+  fi
+  sudo cp -a "$tc_src/." "$OUT/srv/typecho/"
+  [ -f "$OUT/srv/typecho/index.php" ] || { echo "::error::Typecho 程序缺失"; exit 1; }
+  echo "  ✓ Typecho 程序"
 fi
-sudo cp -a "$tc_src/." "$OUT/srv/typecho/"
-# yazi（终端文件管理器，官方 aarch64-musl 静态包；Debian/Ubuntu 源里没有）
-# 解出来的 zip 里自带一层 yazi-aarch64-unknown-linux-musl/，用 find 不写死路径。
-sudo mkdir -p "$OUT/usr/local/bin"
-mkdir -p "$svc_tmp/yazi"
-unzip -q -o "$svc_tmp/yazi.zip" -d "$svc_tmp/yazi"
-yazi_bin=$(find "$svc_tmp/yazi" -maxdepth 3 -type f -name yazi | head -1)
-ya_bin=$(find "$svc_tmp/yazi" -maxdepth 3 -type f -name ya | head -1)
-[ -n "$yazi_bin" ] && [ -n "$ya_bin" ] || { echo "::error::yazi 压缩包里找不到 yazi / ya"; exit 1; }
-sudo install -m 755 "$yazi_bin" "$OUT/usr/local/bin/yazi"
-sudo install -m 755 "$ya_bin" "$OUT/usr/local/bin/ya"
 
-# 真的能跑才算数：静态二进制的架构不对（比如下成 amd64）也要能跑起来才暴露。
-# ELF 的 e_machine 在偏移 18，aarch64 = 0xB7。
-chk_arch() {
-    f="$1"
-    [ -x "$f" ] || { echo "::error::${f#$OUT/} 没有可执行位"; exit 1; }
-    mag=$(od -An -tx1 -j0 -N4 "$f" | tr -d ' \n')
-    mach=$(od -An -tx1 -j18 -N2 "$f" | tr -d ' \n')
-    [ "$mag" = "7f454c46" ] || { echo "::error::${f#$OUT/} 不是 ELF"; exit 1; }
-    [ "$mach" = "b700" ] || { echo "::error::${f#$OUT/} 不是 aarch64（e_machine=$mach，amd64 是 3e00）"; exit 1; }
-}
-for b in opt/dufs/dufs opt/cloudflared/cloudflared opt/frp/frpc opt/mihomo/mihomo opt/filebrowser/filebrowser \
-         usr/local/bin/yazi usr/local/bin/ya; do
-    chk_arch "$OUT/$b"
-done
-for b in usr/bin/btop usr/bin/cmatrix usr/bin/chafa usr/bin/7z usr/bin/pdftoppm usr/bin/jq usr/bin/resvg; do
-    sudo test -x "$OUT/$b" || { echo "::error::rootfs 里缺 $b（btop/cmatrix/yazi 预览依赖没装上？）"; exit 1; }
-done
-[ -f "$OUT/opt/ariang/index.html" ] || { echo "::error::AriaNg 静态页缺失"; exit 1; }
-[ -f "$OUT/srv/typecho/index.php" ] || { echo "::error::Typecho 程序缺失"; exit 1; }
-echo "  ✓ dufs / cloudflared / frp / mihomo / filebrowser / AriaNg / Zashboard / typecho / yazi"
+# ---- SimAdmin（SIM/eSIM、短信、蜂窝、DDNS 面板）----
+if want simadmin; then
+  log "安装 SimAdmin"
+  fetch "$GB/3899/SimAdmin/releases/download/v1.2.5/simadmin-aarch64-v1.2.5.tar.gz" "$svc_tmp/simadmin.tgz"
+  rm -rf "$svc_tmp/simadmin"; mkdir -p "$svc_tmp/simadmin"
+  tar xzf "$svc_tmp/simadmin.tgz" -C "$svc_tmp/simadmin"
+  sa_bin=$(find "$svc_tmp/simadmin" -maxdepth 3 -type f -name simadmin | head -1)
+  [ -n "$sa_bin" ] || { echo "::error::SimAdmin 包里找不到主程序"; exit 1; }
+  sa_dir=$(dirname "$sa_bin")
+  [ -d "$sa_dir/www" ] || { echo "::error::SimAdmin 包里缺 www/"; exit 1; }
+  sudo mkdir -p "$OUT/opt/simadmin"
+  sudo install -m 755 "$sa_bin" "$OUT/opt/simadmin/simadmin"
+  sudo cp -a "$sa_dir/www" "$OUT/opt/simadmin/www"
+  [ -f "$sa_dir/meta.json" ] && sudo install -m 644 "$sa_dir/meta.json" "$OUT/opt/simadmin/meta.json" || true
+  chk_arch "$OUT/opt/simadmin/simadmin"
+  echo "  ✓ SimAdmin（/opt/simadmin，端口 3000）"
+fi
 
-# ---- 3.9b Glances Web UI 静态文件 ----
+# ---- 3.9b Glances Web UI 静态文件（可选软件 glances）----
 # Debian 系为了 DFSG 把编译好的 Vue 前端（glances/outputs/static/public）从 deb 包里
 # 剔掉了，只剩源码；`glances -w` 启动会报 "Directory .../static/public does not exist"。
 # 这里按 rootfs 里实际装的版本，从 PyPI 拉同版本 sdist 把 public/ 补回包目录。
-# 版本不写死：Debian 13 是 4.3.1，Ubuntu 26.04 是 4.3.3，以后升级自动跟着走。
-log "给 Glances 补 Web UI 静态文件"
-GL_VER=$(dpkg-query --admindir="$OUT/var/lib/dpkg" -W -f='${Version}' glances | cut -d+ -f1)
-GL_URL=$(curl -fsSL --retry 3 -m 60 "https://pypi.org/pypi/glances/$GL_VER/json" |
-    jq -r '.urls[] | select(.packagetype=="sdist") | .url' | head -1)
-[ -n "$GL_URL" ] || { echo "::error::PyPI 上找不到 glances $GL_VER 的源码包"; exit 1; }
-fetch "$GL_URL" "$svc_tmp/glances-src.tgz"
-rm -rf "$svc_tmp/glances-src"; mkdir -p "$svc_tmp/glances-src"
-tar xzf "$svc_tmp/glances-src.tgz" -C "$svc_tmp/glances-src"
-GL_PUB=$(find "$svc_tmp/glances-src" -type d -path "*/glances/outputs/static/public" | head -1)
-[ -n "$GL_PUB" ] || { echo "::error::glances $GL_VER 源码包里没有 static/public"; exit 1; }
-sudo mkdir -p "$OUT/usr/lib/python3/dist-packages/glances/outputs/static"
-sudo cp -a "$GL_PUB" "$OUT/usr/lib/python3/dist-packages/glances/outputs/static/public"
-[ -f "$OUT/usr/lib/python3/dist-packages/glances/outputs/static/public/glances.js" ] || {
-    echo "::error::Glances Web UI 静态文件没铺进去"; exit 1; }
-echo "  ✓ Glances $GL_VER Web UI 已补齐"
+if want glances; then
+  log "给 Glances 补 Web UI 静态文件与 netifaces2"
+  GL_VER=$(dpkg-query --admindir="$OUT/var/lib/dpkg" -W -f='${Version}' glances | cut -d+ -f1)
+  GL_URL=$(curl -fsSL --retry 3 -m 60 "https://pypi.org/pypi/glances/$GL_VER/json" |
+      jq -r '.urls[] | select(.packagetype=="sdist") | .url' | head -1)
+  [ -n "$GL_URL" ] || { echo "::error::PyPI 上找不到 glances $GL_VER 的源码包"; exit 1; }
+  fetch "$GL_URL" "$svc_tmp/glances-src.tgz"
+  rm -rf "$svc_tmp/glances-src"; mkdir -p "$svc_tmp/glances-src"
+  tar xzf "$svc_tmp/glances-src.tgz" -C "$svc_tmp/glances-src"
+  GL_PUB=$(find "$svc_tmp/glances-src" -type d -path "*/glances/outputs/static/public" | head -1)
+  [ -n "$GL_PUB" ] || { echo "::error::glances $GL_VER 源码包里没有 static/public"; exit 1; }
+  sudo mkdir -p "$OUT/usr/lib/python3/dist-packages/glances/outputs/static"
+  sudo cp -a "$GL_PUB" "$OUT/usr/lib/python3/dist-packages/glances/outputs/static/public"
+  [ -f "$OUT/usr/lib/python3/dist-packages/glances/outputs/static/public/glances.js" ] || {
+      echo "::error::Glances Web UI 静态文件没铺进去"; exit 1; }
+  echo "  ✓ Glances $GL_VER Web UI 已补齐"
 
-# ---- 3.9c Glances IP 插件依赖 netifaces2 ----
-# 发行版里的 python3-netifaces 0.11 没有 default_gateway()，而 Glances 4.3.3 的
-# ip 插件启动时会调它探测；没有就整条禁用（API 返回 {}，面板没有 IP 卡片）。
-# netifaces2 是继任包，只有 PyPI 的 abi3 wheel（cp37+，Debian 3.13 / Ubuntu 3.14 通用），
-# 解到 /usr/local/lib/pythonX.Y/dist-packages —— X.Y 按 rootfs 实际版本现查，别写死。
-log "安装 Glances ip 插件依赖 netifaces2"
-PYV=$(cd "$OUT/usr/lib" && ls -d python3.* 2>/dev/null | grep -E '^python3\.[0-9]+$' | sort -V | tail -1 | sed 's/^python//')
-[ -n "$PYV" ] || { echo "::error::找不到 rootfs 里的 Python 版本目录"; exit 1; }
-fetch "https://files.pythonhosted.org/packages/ba/cb/78613bbabe140763fa5ffb9e9098c35c74440b091a21025ad4acc8e6c2a4/netifaces2-0.0.22-cp37-abi3-manylinux_2_17_aarch64.manylinux2014_aarch64.whl" "$svc_tmp/netifaces2.whl"
-sudo mkdir -p "$OUT/usr/local/lib/python$PYV/dist-packages"
-sudo python3 -m zipfile -e "$svc_tmp/netifaces2.whl" "$OUT/usr/local/lib/python$PYV/dist-packages"
-[ -f "$OUT/usr/local/lib/python$PYV/dist-packages/netifaces/__init__.py" ] || {
-    echo "::error::netifaces2 解包失败"; exit 1; }
-echo "  ✓ netifaces2 0.0.22 → /usr/local/lib/python$PYV/dist-packages"
-
-# ---- 3.10 SimAdmin（SIM/eSIM、蜂窝、短信、DDNS 面板）----
-# 官方 aarch64 静态构建（musl，GPL-3.0），装到 /opt/simadmin，默认不自启。
-# 包内结构固定为 simadmin / meta.json / www/（上游安装脚本校验的就是这三个）。
-log "安装 SimAdmin"
-fetch "$GB/3899/SimAdmin/releases/download/v1.2.5/simadmin-aarch64-v1.2.5.tar.gz" "$svc_tmp/simadmin.tgz"
-rm -rf "$svc_tmp/simadmin"; mkdir -p "$svc_tmp/simadmin"
-tar xzf "$svc_tmp/simadmin.tgz" -C "$svc_tmp/simadmin"
-sa_bin=$(find "$svc_tmp/simadmin" -maxdepth 3 -type f -name simadmin | head -1)
-[ -n "$sa_bin" ] || { echo "::error::SimAdmin 包里找不到主程序"; exit 1; }
-sa_dir=$(dirname "$sa_bin")
-[ -d "$sa_dir/www" ] || { echo "::error::SimAdmin 包里缺 www/"; exit 1; }
-sudo mkdir -p "$OUT/opt/simadmin"
-sudo install -m 755 "$sa_bin" "$OUT/opt/simadmin/simadmin"
-sudo cp -a "$sa_dir/www" "$OUT/opt/simadmin/www"
-[ -f "$sa_dir/meta.json" ] && sudo install -m 644 "$sa_dir/meta.json" "$OUT/opt/simadmin/meta.json" || true
-# 架构自检（同上的 ELF e_machine 检查）
-chk_arch "$OUT/opt/simadmin/simadmin"
-echo "  ✓ SimAdmin（/opt/simadmin，端口 3000，默认不自启）"
+  # Glances IP 插件需要 netifaces2（发行版 python3-netifaces 0.11 没有 default_gateway()）
+  PYV=$(cd "$OUT/usr/lib" && ls -d python3.* 2>/dev/null | grep -E '^python3\.[0-9]+$' | sort -V | tail -1 | sed 's/^python//')
+  [ -n "$PYV" ] || { echo "::error::找不到 rootfs 里的 Python 版本目录"; exit 1; }
+  fetch "https://files.pythonhosted.org/packages/ba/cb/78613bbabe140763fa5ffb9e9098c35c74440b091a21025ad4acc8e6c2a4/netifaces2-0.0.22-cp37-abi3-manylinux_2_17_aarch64.manylinux2014_aarch64.whl" "$svc_tmp/netifaces2.whl"
+  sudo mkdir -p "$OUT/usr/local/lib/python$PYV/dist-packages"
+  sudo python3 -m zipfile -e "$svc_tmp/netifaces2.whl" "$OUT/usr/local/lib/python$PYV/dist-packages"
+  [ -f "$OUT/usr/local/lib/python$PYV/dist-packages/netifaces/__init__.py" ] || {
+      echo "::error::netifaces2 解包失败"; exit 1; }
+  echo "  ✓ netifaces2 0.0.22 → /usr/local/lib/python$PYV/dist-packages"
+fi
 
 # ---- 4. overlay ----
 log "铺 overlay：common → distro → device"
@@ -592,10 +599,11 @@ echo "  ✓ /usr/local/{bin,sbin} 脚本均可执行"
 # nginx 的 php-fpm socket 路径带版本号（Debian 13 = php8.4，Ubuntu 26.04 = php8.5）。
 # 模板里写的是 __PHP_FPM_SOCK__，这里按 rootfs 里实际装的版本填进去 ——
 # 写死 8.4 的话 Ubuntu 上 typecho 直接 502，而 nginx -t 还是绿的（socket 只在运行时连）。
-PHPV=$(ls "$OUT/etc/php" 2>/dev/null | sort -V | tail -1)
-[ -n "$PHPV" ] || { echo "::error::rootfs 里没有 /etc/php/*/（php-fpm 没装上？）"; exit 1; }
-TC="$OUT/etc/nginx/sites-available/typecho.conf"
-if [ -f "$TC" ]; then
+if want typecho; then
+    PHPV=$(ls "$OUT/etc/php" 2>/dev/null | sort -V | tail -1)
+    [ -n "$PHPV" ] || { echo "::error::rootfs 里没有 /etc/php/*/（php-fpm 没装上？）"; exit 1; }
+    TC="$OUT/etc/nginx/sites-available/typecho.conf"
+    [ -f "$TC" ] || { echo "::error::缺少 nginx typecho.conf"; exit 1; }
     sudo sed -i "s#__PHP_FPM_SOCK__#/run/php/php${PHPV}-fpm.sock#g" "$TC"
     if sudo grep -q "__PHP_FPM_SOCK__" "$TC"; then
         echo "::error::typecho.conf 里的 __PHP_FPM_SOCK__ 没有被替换"; exit 1
@@ -626,6 +634,18 @@ echo "  ✓ 自动挂载规则就位（udev + automount@.service）"
 [ -f "$OUT/usr/share/doc/msm8916/使用说明.md" ] || { echo "::error::缺少使用说明文档"; exit 1; }
 [ -x "$OUT/usr/local/bin/msm8916-help" ] || { echo "::error::msm8916-help 缺失或不可执行"; exit 1; }
 echo "  ✓ 使用说明就位（MOTD 在 chroot 阶段清空，随后会断言）"
+
+# GPU 模块参数 / 开机加载 drop-in 来自 overlay，必须在铺完后再断言
+if want gpu; then
+  [ -f "$OUT/etc/modprobe.d/msm-gpu-render-only.conf" ] || { echo "::error::overlay 缺少 /etc/modprobe.d/msm-gpu-render-only.conf"; exit 1; }
+  grep -q 'separate_gpu_kms=1' "$OUT/etc/modprobe.d/msm-gpu-render-only.conf" || { echo "::error::msm-gpu-render-only.conf 没写 separate_gpu_kms=1"; exit 1; }
+  grep -qx 'msm' "$OUT/etc/modules-load.d/msm-gpu.conf" || { echo "::error::modules-load.d/msm-gpu.conf 没写 msm"; exit 1; }
+  echo "  ✓ GPU 模块参数与开机加载配置就位"
+fi
+if want cli; then
+  [ -x "$OUT/usr/local/bin/yazi" ] && [ -x "$OUT/usr/local/bin/ya" ] && [ -x "$OUT/usr/local/bin/ouch" ] || {
+    echo "::error::yazi/ouch 没装到 /usr/local/bin"; exit 1; }
+fi
 
 # vim-tiny 只装 /usr/bin/vim.tiny，`vi` 由 alternatives 指过去，但**没有 `vim` 这个命令**。
 # 绝大多数人第一反应就是敲 vim，找不到命令会以为没装编辑器，所以补一个软链。
@@ -738,6 +758,7 @@ cat > /tmp/setup-chroot.sh <<'CHROOT'
 set -e
 export DEBIAN_FRONTEND=noninteractive
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+want() { case " $SOFTWARE_IDS " in *" $1 "*) return 0;; esac; return 1; }
 
 # 主机名
 echo "$BOARD" > /etc/hostname
@@ -815,10 +836,14 @@ fi
 # containerd 也要关：docker 不开它也照样 runs（实测 45.9MB，占 464MB 的十分之一），
 # 而 docker.service 里有 Requires=containerd.service，开 docker 时会自己拉起来，
 # 所以关掉它不影响 `docker-mode on`。
-systemctl disable docker.service docker.socket containerd.service >/dev/null 2>&1 || true
+if want docker; then
+    systemctl disable docker.service docker.socket containerd.service >/dev/null 2>&1 || true
+fi
 # Cockpit：Debian 下是 socket 激活；默认 9090 与 mihomo 的控制端口撞车，
 # 我们的 drop-in（cockpit.socket.d/10-port.conf）把它改到 90。
-systemctl enable cockpit.socket >/dev/null 2>&1 || true
+if want cockpit; then
+    systemctl enable cockpit.socket >/dev/null 2>&1 || true
+fi
 systemctl enable ModemManager.service >/dev/null 2>&1 || true
 systemctl enable rmtfs.service >/dev/null 2>&1 || true
 
@@ -869,15 +894,20 @@ chown -R fb:fb /srv/files
 chmod 775 /srv/files
 usermod -aG fb root 2>/dev/null || true
 
-# nginx：默认站点不要（它占 80），只留 AriaNg / Typecho 两个站
-rm -f /etc/nginx/sites-enabled/default
-for s in typecho ariang; do
-    ln -sf "/etc/nginx/sites-available/$s.conf" "/etc/nginx/sites-enabled/$s.conf"
-done
-nginx -t 2>&1 | grep -q "syntax is ok" || { echo "::error::nginx 配置有误"; nginx -t; exit 1; }
-# nginx 常开：AriaNg(6801) 和 Typecho(8083) 都要它，它本身只占约 8MB。
-# Zashboard 不再走 nginx —— mihomo 的 external-ui 直接托管，挂在 9090/ui。
-systemctl enable nginx.service >/dev/null 2>&1 || true
+# nginx：只有选了 aria2 或 typecho 才装；启用选中的站点，默认站点不要（占 80）
+if want aria2 || want typecho; then
+    rm -f /etc/nginx/sites-enabled/default
+    for s in typecho ariang; do
+        case "$s" in
+            typecho) want typecho || continue ;;
+            ariang)  want aria2  || continue ;;
+        esac
+        ln -sf "/etc/nginx/sites-available/$s.conf" "/etc/nginx/sites-enabled/$s.conf"
+    done
+    nginx -t 2>&1 | grep -q "syntax is ok" || { echo "::error::nginx 配置有误"; nginx -t; exit 1; }
+    # nginx 常开：AriaNg(6801) 和 Typecho(8083) 都要它，它本身只占约 8MB。
+    systemctl enable nginx.service >/dev/null 2>&1 || true
+fi
 
 # plocate：全盘文件名索引，给 Cockpit「文件搜索」页用。
 # 不在构建期跑 updatedb —— chroot 里是 qemu-user 模拟 aarch64，扫 1.5G 文件
@@ -890,18 +920,22 @@ for u in /etc/systemd/system/php*-fpm.service /lib/systemd/system/php*-fpm.servi
     [ -e "$u" ] || continue
     systemctl disable "$(basename "$u")" >/dev/null 2>&1 || true
 done
-# Samba / Syncthing 一律不允许开机自启（内存就那么点，按需开）
-systemctl disable smbd.service nmbd.service samba-ad-dc.service >/dev/null 2>&1 || true
-# Glances 也一样：apt 装完默认 enabled，464MB 内存不能让它开机常驻，
-# 要开时 `svc up glances`（会同时 enable）。
-systemctl disable glances.service >/dev/null 2>&1 || true
-# Glances 的 [ip] 默认 public_disabled=True（只显示内网地址，不查公网 IP）。
-# 打开后面板 IP 卡片才有 Pub + 归属地（ipv4.ipleak.net，每 300s 查一次）。
-sed -i '/^\[ip\]/,/^\[/{s/^public_disabled=True/public_disabled=False/}' /etc/glances/glances.conf
+# Samba 一律不允许开机自启（内存就那么点，按需开）
+if want samba; then
+    systemctl disable smbd.service nmbd.service samba-ad-dc.service >/dev/null 2>&1 || true
+fi
+# Glances 也一样：apt 装完默认 enabled，464MB 内存不能让它开机常驻
+if want glances; then
+    systemctl disable glances.service >/dev/null 2>&1 || true
+    # [ip] 默认 public_disabled=True（只显示内网地址，不查公网 IP）。打开后面板
+    # IP 卡片才有 Pub + 归属地（ipv4.ipleak.net，每 300s 查一次）。
+    [ -f /etc/glances/glances.conf ] && \
+      sed -i '/^\[ip\]/,/^\[/{s/^public_disabled=True/public_disabled=False/}' /etc/glances/glances.conf
+fi
 
 # Samba 账号：Samba 有自己的密码库，系统账号有了还得写一份 smbpasswd，
 # 否则 Windows 连上来一直提示密码错。这里用系统里的 user（12345678）。
-if command -v smbpasswd >/dev/null 2>&1; then
+if want samba && command -v smbpasswd >/dev/null 2>&1; then
     printf '12345678\n12345678\n' | smbpasswd -s -a user >/dev/null 2>&1 || \
         echo "  注意：smbpasswd 初始化失败，首次共享时手工执行 sudo smbpasswd -a user"
     testparm -s >/dev/null 2>&1 || echo "  ::warning::smb.conf 有语法问题"
@@ -909,6 +943,7 @@ fi
 
 # Docker：默认的 json-file 日志会无限增长，在 eMMC 上迟早撑爆磁盘。
 # 限制单文件 10MB、最多 2 份，等于每个容器最多 20MB 日志。
+if want docker; then
 mkdir -p /etc/docker
 # registry-mirrors 是必须的：registry-1.docker.io 在国内直连超时，
 # dpanel / 任何 docker pull 都会卡在 "Client.Timeout exceeded while awaiting headers"。
@@ -936,6 +971,7 @@ cat > /etc/docker/daemon.json <<'DOCKERD'
   ]
 }
 DOCKERD
+fi
 
 # zram：把一半内存压成 swap。464MB 的机器上，apt/dpkg 装大包时
 # 内存峰值很容易打满，没有 swap 会直接 OOM 掉服务。
@@ -1109,8 +1145,13 @@ sudo cp /tmp/setup-chroot.sh "$OUT/tmp/setup-chroot.sh"
 # 而构建照样全绿。#12/#13 就是这么发出去的：设备上装不了任何软件、
 # /etc/issue 变成 "MSM8916  (Ninethree)"、IMAGE_ID="msm8916-"。
 sudo chroot "$OUT" /bin/bash -c \
-  "BOARD='$BOARD' KREL='$KREL' DISTRO='$DISTRO' SUITE='$SUITE' MIRROR='$MIRROR' bash /tmp/setup-chroot.sh"
+  "BOARD='$BOARD' KREL='$KREL' DISTRO='$DISTRO' SUITE='$SUITE' MIRROR='$MIRROR' SOFTWARE_IDS='$SOFTWARE_IDS' bash /tmp/setup-chroot.sh"
 sudo rm -f "$OUT/tmp/setup-chroot.sh"
+
+# 环境完整性：chroot 内 apt 依赖闭包必须自洽（核心 + 本次所选软件都能正常升级/再装包）
+sudo chroot "$OUT" /usr/bin/apt-get check -qq || {
+    echo "::error::apt-get check 失败：rootfs 里 dpkg 依赖不完整"; exit 1; }
+echo "  ✓ apt-get check 通过（依赖完整）"
 
 # MOTD 必须是空的：内容已经搬到 /usr/share/doc/msm8916/使用说明.md。
 # 注意断言要放在 chroot 之后 —— base-files 自带一版 /etc/motd，

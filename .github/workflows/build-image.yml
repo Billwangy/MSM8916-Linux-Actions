@@ -38,6 +38,10 @@ on:
         description: '构建机架构：arm（默认，原生 arm64，rootfs 快一个数量级）/ x86（兜底，交叉编译 + qemu）'
         type: string
         default: 'arm'
+      software:
+        description: '可选软件：default=核心（base+gpu+cockpit+cli）；all=全部；或逗号分隔 ID（docker,samba,glances…），清单见 README「软件清单」'
+        type: string
+        default: 'default'
 
 permissions:
   contents: write
@@ -281,6 +285,7 @@ jobs:
           DTB: ${{ matrix.device.dtb }}
           KERNEL_DIR: ${{ github.workspace }}/out/kernel
           OUT: ${{ github.workspace }}/out/rootfs
+          SOFTWARE: ${{ inputs.software }}
         run: |
           chmod +x scripts/*.sh
           ./scripts/build-rootfs.sh
@@ -294,6 +299,7 @@ jobs:
           SUITE: ${{ matrix.distro.suite }}
           KERNEL_DIR: ${{ github.workspace }}/out/kernel
           OUT: ${{ github.workspace }}/out/image
+          SOFTWARE: ${{ inputs.software }}
         run: |
           ./scripts/assemble-image.sh
 
@@ -371,6 +377,7 @@ jobs:
 
           - 内核：mainline ${{ inputs.kver_major }}.x（kernel.org 官方源码 + 本仓库自维护的设备树）
           - 发行版：${{ needs.setup.outputs.distro_labels }}（${{ needs.setup.outputs.distro_tags }}）
+          - 软件选择：`${{ inputs.software }}`（核心 + 可选 ID，清单见 README「软件清单」）
           - 机型：${{ inputs.device }}
           - 引导：lk2nd，\`root=\` 用文件系统 UUID，与分区号无关
 

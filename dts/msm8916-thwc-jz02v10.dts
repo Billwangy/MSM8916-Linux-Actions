@@ -58,3 +58,14 @@
 &gpio_leds_default {
 	pins = "gpio1","gpio6","gpio7","gpio8","gpio20", "gpio22", "gpio23";
 };
+
+/*
+ * Adreno 306（a306）GPU：无显示面板，只作为 render-only 设备使用。
+ * 主线 msm8916.dtsi 里 gpu 默认 disabled；这里打开后配合
+ * /etc/modprobe.d/msm-gpu-render-only.conf 的 separate_gpu_kms=1
+ * 生成 /dev/dri/renderD128，并由 Mesa freedreno（kgsl_dri.so）提供 EGL/GLES。
+ * 固件 a300_pm4.fw / a300_pfp.fw 在 /lib/firmware/qcom/。
+ */
+&gpu {
+	status = "okay";
+};

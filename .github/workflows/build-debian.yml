@@ -37,6 +37,9 @@ on:
       kver_major:
         description: '内核系列（mainline stable）'
         default: '6.18'
+      software:
+        description: '可选软件：default=核心；all=全部；或逗号分隔 ID（如 docker,samba,glances），清单见 README「软件清单」'
+        default: 'default'
       upload:
         description: '发布到 Release'
         type: boolean
@@ -60,6 +63,7 @@ jobs:
       distro: debian
       device: ${{ inputs.device }}
       kver_major: ${{ inputs.kver_major }}
+      software: ${{ inputs.software }}
       upload: ${{ inputs.upload }}
       runner: ${{ inputs.runner }}
     permissions:

@@ -14,6 +14,9 @@ on:
       kver_major:
         description: '内核系列（mainline stable）'
         default: '6.18'
+      software:
+        description: '可选软件：default=核心；all=全部；或逗号分隔 ID（如 docker,samba,glances），清单见 README「软件清单」'
+        default: 'default'
       upload:
         description: '发布到 Release'
         type: boolean
@@ -153,6 +156,7 @@ jobs:
           DTB: ${{ needs.setup.outputs.dtb }}
           KERNEL_DIR: ${{ github.workspace }}/out/kernel
           OUT: ${{ github.workspace }}/out/rootfs
+          SOFTWARE: ${{ inputs.software }}
         run: |
           chmod +x scripts/*.sh
           ./scripts/build-rootfs-arch.sh
@@ -166,6 +170,7 @@ jobs:
           SUITE: rolling
           KERNEL_DIR: ${{ github.workspace }}/out/kernel
           OUT: ${{ github.workspace }}/out/image
+          SOFTWARE: ${{ inputs.software }}
         run: |
           ./scripts/assemble-image.sh
 
@@ -233,6 +238,7 @@ jobs:
 
           - 内核：mainline ${{ inputs.kver_major }}.x（kernel.org 官方源码 + 本仓库自维护的设备树）
           - 发行版：Arch Linux ARM（rolling，构建时拉取当天最新包）
+          - 软件选择：`${{ inputs.software }}`（核心 + 可选 ID，清单见 README「软件清单」）
           - 机型：jz02v10（Arch 支线当前仅支持该机型）
           - 引导：lk2nd，\`root=\` 用文件系统 UUID，与分区号无关
 

@@ -29,9 +29,15 @@ OUT="${OUT:-$PWD/out/rootfs}"
 MIRROR="${MIRROR:-http://mirror.archlinuxarm.org}"
 MIRROR="${MIRROR%/}"
 WITH_INITRAMFS="${WITH_INITRAMFS:-true}"
-WITH_FN_KNOCK="${WITH_FN_KNOCK:-true}"
 
 log() { printf '\n=== %s ===\n' "$*"; }
+
+# 软件清单唯一来源：config/software.conf（README「软件清单」同源）
+SOFTWARE="${SOFTWARE:-default}"
+SW_ENV=$(python3 "$REPO/scripts/software.py" --distro arch --selection "$SOFTWARE" --shell) || exit 1
+eval "$SW_ENV"
+want() { case " $SOFTWARE_IDS " in *" $1 "*) return 0;; esac; return 1; }
+log "软件选择：$SOFTWARE → $SOFTWARE_IDS（$SOFTWARE_COUNT 项）"
 
 if [ "$(uname -m)" != "aarch64" ]; then
   echo "::error::Arch PoC 只支持原生 arm64 runner（ubuntu-24.04-arm），当前 $(uname -m)"
@@ -144,37 +150,31 @@ sudo mkdir -p "$OUT/boot/dtb" "$OUT/usr/lib/modules"
 echo "  剩余 /usr/lib/firmware $(sudo du -sh "$OUT/usr/lib/firmware" 2>/dev/null | cut -f1)"
 
 # ---- 4. 安装软件包 ----
-# 包映射表见 docs/arch-linux-poc.md。全部来自 ALARM core/extra。
-PKGS_ARCH="
-  bash coreutils filesystem findutils grep gawk sed tar gzip bzip2 xz zstd
-  systemd systemd-sysvcompat sudo openssh ca-certificates less nano procps-ng psmisc
-  sysfsutils ethtool net-tools shadow iproute2 iputils kmod usbutils e2fsprogs util-linux
-  networkmanager dnsmasq wpa_supplicant iw wireless-regdb hostapd
-  modemmanager libqmi libmbim
-  zram-generator
-  docker containerd docker-compose docker-buildx
-  cockpit cockpit-files cockpit-storaged
-  nginx php php-fpm php-gd
-  samba aria2 qbittorrent-nox syncthing
-  nftables iptables wol
-  vim tmux file tree zip unzip ncdu ntfs-3g plocate btop cmatrix
-  chafa 7zip poppler jq resvg
-  glances python-jinja
-  curl wget rsync htop fastfetch
-"
-log "pacman -Syu 安装 Arch 软件包"
+# 软件清单在 config/software.conf（README 同源）。全部来自 ALARM core/extra；
+# 静态二进制（yazi/ouch/dufs/...）和 fn-knock/simadmin 在下面第 6-7 节按需落盘。
+log "pacman -Syu 安装 Arch 软件包（${SOFTWARE_COUNT} 个软件：$SOFTWARE_IDS）"
 # shellcheck disable=SC2086
-sudo chroot "$OUT" /bin/bash -c "export LC_ALL=C; pacman -Syu --noconfirm --needed --disable-download-timeout $(echo $PKGS_ARCH)" 2>&1 | tail -30
+sudo chroot "$OUT" /bin/bash -c "export LC_ALL=C; pacman -Syu --noconfirm --needed --disable-download-timeout $(echo "$SOFTWARE_PKGS" | tr ',' ' ')" 2>&1 | tail -30
 
 # 安装完整性断言：缺一个关键二进制就早退，别拖到 chroot 配置阶段
-for f in usr/bin/pacman usr/bin/systemctl usr/bin/nginx usr/bin/php-fpm usr/bin/glances \
-         usr/lib/cockpit/cockpit-ws usr/bin/dockerd usr/bin/smbd usr/bin/aria2c usr/bin/sshd \
-         usr/bin/btop usr/bin/cmatrix usr/bin/chafa usr/bin/7z usr/bin/pdftoppm usr/bin/jq usr/bin/resvg; do
-  sudo test -x "$OUT/$f" || { echo "::error::rootfs 里缺 $f"; exit 1; }
-done
+check_bins() {
+  for f in "$@"; do
+    sudo test -x "$OUT/$f" || { echo "::error::rootfs 里缺 $f"; exit 1; }
+  done
+}
+check_bins usr/bin/pacman usr/bin/systemctl usr/bin/sshd
+want cockpit && check_bins usr/lib/cockpit/cockpit-ws
+want cli && check_bins usr/bin/btop usr/bin/cmatrix usr/bin/chafa usr/bin/7z usr/bin/pdftoppm usr/bin/jq usr/bin/resvg usr/bin/git usr/bin/fd usr/bin/rg usr/bin/fzf usr/bin/zoxide usr/bin/glow usr/bin/vim
+want gpu && check_bins usr/bin/eglinfo
+want docker && check_bins usr/bin/dockerd usr/bin/docker
+want samba && check_bins usr/bin/smbd
+if want aria2 || want typecho; then check_bins usr/bin/nginx; fi
+want typecho && check_bins usr/bin/php-fpm usr/bin/php
+want glances && check_bins usr/bin/glances
 echo "  ✓ 关键可执行文件齐全"
-ls "$OUT/etc/nginx/nginx.conf" "$OUT/etc/php/php-fpm.conf" >/dev/null
-sudo test -f "$OUT/usr/share/cockpit/files/index.html" || echo "  ::warning::未找到 cockpit-files 的 /usr/share/cockpit/files/index.html（继续）"
+if want cockpit; then
+  sudo test -f "$OUT/usr/share/cockpit/files/index.html" || echo "  ::warning::未找到 cockpit-files 的 /usr/share/cockpit/files/index.html（继续）"
+fi
 
 # 镜像内 pacman 源断言：pacman-mirrorlist 升级可能写 .pacnew，但原 mirrorlist 不应被换掉
 grep -q "$MIRROR" "$OUT/etc/pacman.d/mirrorlist" || {
@@ -210,60 +210,135 @@ if [ -d "$REPO/firmware/wcnss" ]; then
   [ "$n" -ge 9 ] || { echo "::error::WCNSS 固件不全"; exit 1; }
 fi
 
-# ---- 6. fn-knock（复用主线安装器，纯解包无发行版依赖）----
-if [ "$WITH_FN_KNOCK" = "true" ]; then
-  log "预装 fn-knock"
-  OUT="$OUT" REPO="$REPO" bash "$REPO/scripts/install-fn-knock.sh"
+if want gpu; then
+  log "安装 Adreno 306 GPU 固件与用户态断言"
+  FWROOT_GPU="$OUT${LIBREAL}/firmware"
+  sudo mkdir -p "$FWROOT_GPU/qcom"
+  [ -d "$REPO/firmware/adreno" ] && sudo cp -f "$REPO/firmware/adreno/"a300_*.fw "$FWROOT_GPU/qcom/"
+  for f in a300_pm4.fw a300_pfp.fw; do
+    sudo test -f "$FWROOT_GPU/qcom/$f" || { echo "::error::缺少 Adreno 固件 /lib/firmware/qcom/$f"; exit 1; }
+  done
+  sudo test -n "$(sudo find "$OUT/usr/lib" -name kgsl_dri.so 2>/dev/null | head -1)" || {
+    echo "::error::Arch Mesa 里找不到 freedreno 驱动 kgsl_dri.so"; exit 1; }
+  sudo test -e "$OUT/usr/lib/libEGL.so.1" || { echo "::error::缺 libEGL.so.1"; exit 1; }
+  sudo test -e "$OUT/usr/lib/libGLESv2.so.2" || { echo "::error::缺 libGLESv2.so.2"; exit 1; }
+  echo "  ✓ Adreno a300_pm4/pfp 固件 + Mesa freedreno（kgsl_dri.so）"
 fi
 
-# ---- 7. 一体化服务的官方静态二进制（与主线同一套版本）----
-log "安装一体化服务的官方二进制"
+# ---- 6. fn-knock（可选软件，复用主线安装器）----
+if want fn-knock; then
+  log "预装 fn-knock"
+  OUT="$OUT" REPO="$REPO" bash "$REPO/scripts/install-fn-knock.sh"
+else
+  echo "  跳过 fn-knock（未选择）"
+fi
+
+# ---- 7. 官方静态二进制（与主线同一套版本，按所选软件安装）----
+log "安装官方静态二进制（按所选软件）"
 svc_tmp=/tmp/svcpkg-arch
 sudo rm -rf "$svc_tmp"; mkdir -p "$svc_tmp"
 fetch() {
   curl -fsSL --retry 3 --retry-delay 2 -m 300 -o "$2" "$1" || { echo "::error::下载失败：$1"; exit 1; }
 }
-GB=https://github.com
-fetch "$GB/sigoden/dufs/releases/download/v0.47.0/dufs-v0.47.0-aarch64-unknown-linux-musl.tar.gz" "$svc_tmp/dufs.tgz"
-fetch "$GB/cloudflare/cloudflared/releases/download/2026.12.0/cloudflared-linux-arm64" "$svc_tmp/cloudflared"
-fetch "$GB/fatedier/frp/releases/download/v0.72.0/frp_0.72.0_linux_arm64.tar.gz" "$svc_tmp/frp.tgz"
-fetch "$GB/MetaCubeX/mihomo/releases/download/v1.19.34/mihomo-linux-arm64-v1.19.34.gz" "$svc_tmp/mihomo.gz"
-fetch "$GB/gtsteffaniak/filebrowser/releases/download/v2.1.0-stable/linux-arm64-filebrowser" "$svc_tmp/filebrowser"
-fetch "$GB/mayswind/AriaNg/releases/download/1.3.15/AriaNg-1.3.15.zip" "$svc_tmp/ariang.zip"
-fetch "$GB/Zephyruso/zashboard/releases/download/v3.30.0/dist-no-fonts.zip" "$svc_tmp/zashboard.zip"
-fetch "$GB/typecho/typecho/releases/download/v1.3.0/typecho.zip" "$svc_tmp/typecho.zip"
-fetch "$GB/sxyazi/yazi/releases/download/v26.9.1/yazi-aarch64-unknown-linux-musl.zip" "$svc_tmp/yazi.zip"
-
 untar_pick() {
   d="$svc_tmp/x.$$"; mkdir -p "$d"
   tar xzf "$1" -C "$d" || { echo "::error::解包失败 $1"; exit 1; }
-  P=$(find "$d" -maxdepth 2 -type f -name "$2" | head -1)
+  P=$(find "$d" -maxdepth 3 -type f -name "$2" | head -1)
   [ -n "$P" ] || { echo "::error::$1 里找不到 $2"; exit 1; }
 }
-sudo mkdir -p "$OUT/opt/dufs"
-untar_pick "$svc_tmp/dufs.tgz" dufs
-sudo install -m 755 "$P" "$OUT/opt/dufs/dufs"
-sudo mkdir -p "$OUT/opt/cloudflared"
-sudo install -m 755 "$svc_tmp/cloudflared" "$OUT/opt/cloudflared/cloudflared"
-sudo mkdir -p "$OUT/opt/frp"
-untar_pick "$svc_tmp/frp.tgz" frpc
-sudo install -m 755 "$P" "$OUT/opt/frp/frpc"
-untar_pick "$svc_tmp/frp.tgz" frps
-sudo install -m 755 "$P" "$OUT/opt/frp/frps"
-sudo mkdir -p "$OUT/opt/mihomo"
-gunzip -f "$svc_tmp/mihomo.gz"
-sudo install -m 755 "$svc_tmp/mihomo" "$OUT/opt/mihomo/mihomo"
-sudo mkdir -p "$OUT/opt/filebrowser"
-sudo install -m 755 "$svc_tmp/filebrowser" "$OUT/opt/filebrowser/filebrowser"
-sudo mkdir -p "$OUT/opt/ariang"
-unzip -q -o "$svc_tmp/ariang.zip" -d "$svc_tmp/ariang"
-if [ -f "$svc_tmp/ariang/index.html" ]; then
-  aria_src="$svc_tmp/ariang"
-else
-  aria_src=$(dirname "$(find "$svc_tmp/ariang" -maxdepth 2 -name index.html | head -1)")
+chk_arch() {
+  f="$1"
+  [ -x "$f" ] || { echo "::error::${f#$OUT/} 没有可执行位"; exit 1; }
+  mag=$(od -An -tx1 -j0 -N4 "$f" | tr -d ' \n')
+  mach=$(od -An -tx1 -j18 -N2 "$f" | tr -d ' \n')
+  [ "$mag" = "7f454c46" ] || { echo "::error::${f#$OUT/} 不是 ELF"; exit 1; }
+  [ "$mach" = "b700" ] || { echo "::error::${f#$OUT/} 不是 aarch64（e_machine=$mach）"; exit 1; }
+}
+GB=https://github.com
+sudo mkdir -p "$OUT/usr/local/bin"
+
+if want cli; then
+  # yazi + ya（ALARM 仓库没有 yazi）；ouch 0.8.3（musl 静态，yazi 压缩包预览/解压）
+  fetch "$GB/sxyazi/yazi/releases/download/v26.9.1/yazi-aarch64-unknown-linux-musl.zip" "$svc_tmp/yazi.zip"
+  mkdir -p "$svc_tmp/yazi"
+  unzip -q -o "$svc_tmp/yazi.zip" -d "$svc_tmp/yazi"
+  yazi_bin=$(find "$svc_tmp/yazi" -maxdepth 3 -type f -name yazi | head -1)
+  ya_bin=$(find "$svc_tmp/yazi" -maxdepth 3 -type f -name ya | head -1)
+  [ -n "$yazi_bin" ] && [ -n "$ya_bin" ] || { echo "::error::yazi 压缩包里找不到 yazi / ya"; exit 1; }
+  sudo install -m 755 "$yazi_bin" "$OUT/usr/local/bin/yazi"
+  sudo install -m 755 "$ya_bin" "$OUT/usr/local/bin/ya"
+  chk_arch "$OUT/usr/local/bin/yazi"; chk_arch "$OUT/usr/local/bin/ya"
+  fetch "$GB/ouch-org/ouch/releases/download/0.8.3/ouch-aarch64-unknown-linux-musl.tar.gz" "$svc_tmp/ouch.tgz"
+  untar_pick "$svc_tmp/ouch.tgz" ouch
+  sudo install -m 755 "$P" "$OUT/usr/local/bin/ouch"
+  chk_arch "$OUT/usr/local/bin/ouch"
+  echo "  ✓ yazi / ya / ouch"
 fi
-sudo cp -a "$aria_src/." "$OUT/opt/ariang/"
-sudo python3 - "$OUT/opt/ariang/index.html" <<'PY'
+
+if want dufs; then
+  fetch "$GB/sigoden/dufs/releases/download/v0.47.0/dufs-v0.47.0-aarch64-unknown-linux-musl.tar.gz" "$svc_tmp/dufs.tgz"
+  sudo mkdir -p "$OUT/opt/dufs"
+  untar_pick "$svc_tmp/dufs.tgz" dufs
+  sudo install -m 755 "$P" "$OUT/opt/dufs/dufs"
+  chk_arch "$OUT/opt/dufs/dufs"; echo "  ✓ dufs"
+fi
+
+if want cloudflared; then
+  fetch "$GB/cloudflare/cloudflared/releases/download/2026.12.0/cloudflared-linux-arm64" "$svc_tmp/cloudflared"
+  sudo mkdir -p "$OUT/opt/cloudflared"
+  sudo install -m 755 "$svc_tmp/cloudflared" "$OUT/opt/cloudflared/cloudflared"
+  chk_arch "$OUT/opt/cloudflared/cloudflared"; echo "  ✓ cloudflared"
+fi
+
+if want frpc; then
+  fetch "$GB/fatedier/frp/releases/download/v0.72.0/frp_0.72.0_linux_arm64.tar.gz" "$svc_tmp/frp.tgz"
+  sudo mkdir -p "$OUT/opt/frp"
+  untar_pick "$svc_tmp/frp.tgz" frpc
+  sudo install -m 755 "$P" "$OUT/opt/frp/frpc"
+  chk_arch "$OUT/opt/frp/frpc"
+  untar_pick "$svc_tmp/frp.tgz" frps
+  sudo install -m 755 "$P" "$OUT/opt/frp/frps"
+  chk_arch "$OUT/opt/frp/frps"; echo "  ✓ frpc / frps"
+fi
+
+if want mihomo; then
+  fetch "$GB/MetaCubeX/mihomo/releases/download/v1.19.34/mihomo-linux-arm64-v1.19.34.gz" "$svc_tmp/mihomo.gz"
+  sudo mkdir -p "$OUT/opt/mihomo"
+  gunzip -f "$svc_tmp/mihomo.gz"
+  sudo install -m 755 "$svc_tmp/mihomo" "$OUT/opt/mihomo/mihomo"
+  chk_arch "$OUT/opt/mihomo/mihomo"
+  fetch "$GB/Zephyruso/zashboard/releases/download/v3.30.0/dist-no-fonts.zip" "$svc_tmp/zashboard.zip"
+  sudo rm -rf "$OUT/etc/mihomo/ui"
+  sudo mkdir -p "$OUT/etc/mihomo/ui"
+  mkdir -p "$svc_tmp/zashboard"
+  unzip -q -o "$svc_tmp/zashboard.zip" -d "$svc_tmp/zashboard"
+  if [ -d "$svc_tmp/zashboard/dist" ]; then
+    sudo cp -a "$svc_tmp/zashboard/dist/." "$OUT/etc/mihomo/ui/"
+  else
+    sudo cp -a "$svc_tmp/zashboard/." "$OUT/etc/mihomo/ui/"
+  fi
+  [ -f "$OUT/etc/mihomo/ui/index.html" ] || { echo "::error::Zashboard 缺 index.html"; exit 1; }
+  echo "  ✓ mihomo + Zashboard"
+fi
+
+if want filebrowser; then
+  fetch "$GB/gtsteffaniak/filebrowser/releases/download/v2.1.0-stable/linux-arm64-filebrowser" "$svc_tmp/filebrowser"
+  sudo mkdir -p "$OUT/opt/filebrowser"
+  sudo install -m 755 "$svc_tmp/filebrowser" "$OUT/opt/filebrowser/filebrowser"
+  chk_arch "$OUT/opt/filebrowser/filebrowser"; echo "  ✓ FileBrowser"
+fi
+
+if want aria2; then
+  fetch "$GB/mayswind/AriaNg/releases/download/1.3.15/AriaNg-1.3.15.zip" "$svc_tmp/ariang.zip"
+  sudo mkdir -p "$OUT/opt/ariang"
+  unzip -q -o "$svc_tmp/ariang.zip" -d "$svc_tmp/ariang"
+  if [ -f "$svc_tmp/ariang/index.html" ]; then
+    aria_src="$svc_tmp/ariang"
+  else
+    aria_src=$(dirname "$(find "$svc_tmp/ariang" -maxdepth 2 -name index.html | head -1)")
+  fi
+  sudo cp -a "$aria_src/." "$OUT/opt/ariang/"
+  sudo python3 - "$OUT/opt/ariang/index.html" <<'PY'
 import sys
 p = sys.argv[1]
 s = open(p, encoding="utf-8").read()
@@ -278,75 +353,51 @@ if "ariaNgAutoRpc" not in s:
     open(p, "w", encoding="utf-8").write(s[:i] + js + "\n" + s[i:])
     print("AriaNg: 已注入自动 RPC 配置")
 PY
-sudo rm -rf "$OUT/etc/mihomo/ui"
-sudo mkdir -p "$OUT/etc/mihomo/ui"
-mkdir -p "$svc_tmp/zashboard"
-unzip -q -o "$svc_tmp/zashboard.zip" -d "$svc_tmp/zashboard"
-if [ -d "$svc_tmp/zashboard/dist" ]; then
-  sudo cp -a "$svc_tmp/zashboard/dist/." "$OUT/etc/mihomo/ui/"
-else
-  sudo cp -a "$svc_tmp/zashboard/." "$OUT/etc/mihomo/ui/"
+  [ -f "$OUT/opt/ariang/index.html" ] || { echo "::error::AriaNg 缺 index.html"; exit 1; }
+  echo "  ✓ AriaNg"
 fi
-[ -f "$OUT/etc/mihomo/ui/index.html" ] || { echo "::error::Zashboard 缺 index.html"; exit 1; }
-sudo mkdir -p "$OUT/srv/typecho"
-mkdir -p "$svc_tmp/typecho"
-unzip -q -o "$svc_tmp/typecho.zip" -d "$svc_tmp/typecho"
-if [ -f "$svc_tmp/typecho/index.php" ]; then
-  tc_src="$svc_tmp/typecho"
-else
-  tc_src=$(dirname "$(find "$svc_tmp/typecho" -maxdepth 2 -name index.php | head -1)")
+
+if want typecho; then
+  fetch "$GB/typecho/typecho/releases/download/v1.3.0/typecho.zip" "$svc_tmp/typecho.zip"
+  sudo mkdir -p "$OUT/srv/typecho"
+  mkdir -p "$svc_tmp/typecho"
+  unzip -q -o "$svc_tmp/typecho.zip" -d "$svc_tmp/typecho"
+  if [ -f "$svc_tmp/typecho/index.php" ]; then
+    tc_src="$svc_tmp/typecho"
+  else
+    tc_src=$(dirname "$(find "$svc_tmp/typecho" -maxdepth 2 -name index.php | head -1)")
+  fi
+  sudo cp -a "$tc_src/." "$OUT/srv/typecho/"
+  [ -f "$OUT/srv/typecho/index.php" ] || { echo "::error::Typecho 缺 index.php"; exit 1; }
+  echo "  ✓ Typecho"
 fi
-sudo cp -a "$tc_src/." "$OUT/srv/typecho/"
-# yazi（终端文件管理器，官方 aarch64-musl 静态包；ALARM 仓库里没有 yazi）
-sudo mkdir -p "$OUT/usr/local/bin"
-mkdir -p "$svc_tmp/yazi"
-unzip -q -o "$svc_tmp/yazi.zip" -d "$svc_tmp/yazi"
-yazi_bin=$(find "$svc_tmp/yazi" -maxdepth 3 -type f -name yazi | head -1)
-ya_bin=$(find "$svc_tmp/yazi" -maxdepth 3 -type f -name ya | head -1)
-[ -n "$yazi_bin" ] && [ -n "$ya_bin" ] || { echo "::error::yazi 压缩包里找不到 yazi / ya"; exit 1; }
-sudo install -m 755 "$yazi_bin" "$OUT/usr/local/bin/yazi"
-sudo install -m 755 "$ya_bin" "$OUT/usr/local/bin/ya"
 
-chk_arch() {
-  f="$1"
-  [ -x "$f" ] || { echo "::error::${f#$OUT/} 没有可执行位"; exit 1; }
-  mag=$(od -An -tx1 -j0 -N4 "$f" | tr -d ' \n')
-  mach=$(od -An -tx1 -j18 -N2 "$f" | tr -d ' \n')
-  [ "$mag" = "7f454c46" ] || { echo "::error::${f#$OUT/} 不是 ELF"; exit 1; }
-  [ "$mach" = "b700" ] || { echo "::error::${f#$OUT/} 不是 aarch64（e_machine=$mach）"; exit 1; }
-}
-for b in opt/dufs/dufs opt/cloudflared/cloudflared opt/frp/frpc opt/mihomo/mihomo opt/filebrowser/filebrowser \
-         usr/local/bin/yazi usr/local/bin/ya; do
-  chk_arch "$OUT/$b"
-done
-[ -f "$OUT/opt/ariang/index.html" ] || { echo "::error::AriaNg 缺 index.html"; exit 1; }
-[ -f "$OUT/srv/typecho/index.php" ] || { echo "::error::Typecho 缺 index.php"; exit 1; }
-echo "  ✓ dufs / cloudflared / frp / mihomo / filebrowser / AriaNg / Zashboard / typecho / yazi"
+if want simadmin; then
+  log "安装 SimAdmin"
+  fetch "$GB/3899/SimAdmin/releases/download/v1.2.5/simadmin-aarch64-v1.2.5.tar.gz" "$svc_tmp/simadmin.tgz"
+  rm -rf "$svc_tmp/simadmin"; mkdir -p "$svc_tmp/simadmin"
+  tar xzf "$svc_tmp/simadmin.tgz" -C "$svc_tmp/simadmin"
+  sa_bin=$(find "$svc_tmp/simadmin" -maxdepth 3 -type f -name simadmin | head -1)
+  [ -n "$sa_bin" ] || { echo "::error::SimAdmin 里找不到主程序"; exit 1; }
+  sa_dir=$(dirname "$sa_bin")
+  [ -d "$sa_dir/www" ] || { echo "::error::SimAdmin 里缺 www/"; exit 1; }
+  sudo mkdir -p "$OUT/opt/simadmin"
+  sudo install -m 755 "$sa_bin" "$OUT/opt/simadmin/simadmin"
+  sudo cp -a "$sa_dir/www" "$OUT/opt/simadmin/www"
+  [ -f "$sa_dir/meta.json" ] && sudo install -m 644 "$sa_dir/meta.json" "$OUT/opt/simadmin/meta.json" || true
+  chk_arch "$OUT/opt/simadmin/simadmin"
+  echo "  ✓ SimAdmin"
+fi
 
-# SimAdmin
-log "安装 SimAdmin"
-fetch "$GB/3899/SimAdmin/releases/download/v1.2.5/simadmin-aarch64-v1.2.5.tar.gz" "$svc_tmp/simadmin.tgz"
-rm -rf "$svc_tmp/simadmin"; mkdir -p "$svc_tmp/simadmin"
-tar xzf "$svc_tmp/simadmin.tgz" -C "$svc_tmp/simadmin"
-sa_bin=$(find "$svc_tmp/simadmin" -maxdepth 3 -type f -name simadmin | head -1)
-[ -n "$sa_bin" ] || { echo "::error::SimAdmin 里找不到主程序"; exit 1; }
-sa_dir=$(dirname "$sa_bin")
-[ -d "$sa_dir/www" ] || { echo "::error::SimAdmin 里缺 www/"; exit 1; }
-sudo mkdir -p "$OUT/opt/simadmin"
-sudo install -m 755 "$sa_bin" "$OUT/opt/simadmin/simadmin"
-sudo cp -a "$sa_dir/www" "$OUT/opt/simadmin/www"
-[ -f "$sa_dir/meta.json" ] && sudo install -m 644 "$sa_dir/meta.json" "$OUT/opt/simadmin/meta.json" || true
-chk_arch "$OUT/opt/simadmin/simadmin"
-echo "  ✓ SimAdmin"
-
-# Glances：Arch 包自带 Web UI 和 glances.service，但 ip 插件在 4.5.9 已不再用 netifaces，
-# 不再需要主线那套 PyPI 补前端 / netifaces2 的步骤，这里只做断言。
-log "检查 Glances 包布局"
-GL_STATIC=$(sudo find "$OUT/usr/lib" -type d -path "*/glances/outputs/static/public" 2>/dev/null | head -1)
-[ -n "$GL_STATIC" ] && [ -f "$GL_STATIC/glances.js" ] || {
-  echo "::error::Arch glances 包里没有 outputs/static/public/glances.js"; exit 1; }
-sudo test -f "$OUT/etc/glances/glances.conf" || { echo "::error::缺少 /etc/glances/glances.conf"; exit 1; }
-echo "  ✓ Glances Web UI 静态文件由包自带"
+# Glances（Arch 包自带 Web UI 与 glances.service，ip 插件 4.5.9 起不再需要 netifaces2）
+if want glances; then
+  log "检查 Glances 包布局"
+  GL_STATIC=$(sudo find "$OUT/usr/lib" -type d -path "*/glances/outputs/static/public" 2>/dev/null | head -1)
+  [ -n "$GL_STATIC" ] && [ -f "$GL_STATIC/glances.js" ] || {
+    echo "::error::Arch glances 包里没有 outputs/static/public/glances.js"; exit 1; }
+  sudo test -f "$OUT/etc/glances/glances.conf" || { echo "::error::缺少 /etc/glances/glances.conf"; exit 1; }
+  echo "  ✓ Glances Web UI 静态文件由包自带"
+fi
 
 # ---- 8. overlay ----
 log "铺 overlay：common → distro/arch → device"
@@ -379,6 +430,17 @@ echo "  ✓ 六个自写 Cockpit 页就位"
 [ -x "$OUT/usr/local/sbin/automount" ] || { echo "::error::automount 缺失"; exit 1; }
 [ -f "$OUT/usr/share/doc/msm8916/使用说明.md" ] || { echo "::error::缺少使用说明"; exit 1; }
 [ -x "$OUT/usr/local/bin/msm8916-help" ] || { echo "::error::msm8916-help 缺失"; exit 1; }
+
+if want gpu; then
+  [ -f "$OUT/etc/modprobe.d/msm-gpu-render-only.conf" ] || { echo "::error::overlay 缺 msm-gpu-render-only.conf"; exit 1; }
+  grep -q 'separate_gpu_kms=1' "$OUT/etc/modprobe.d/msm-gpu-render-only.conf" || { echo "::error::msm-gpu-render-only.conf 没写 separate_gpu_kms=1"; exit 1; }
+  grep -qx 'msm' "$OUT/etc/modules-load.d/msm-gpu.conf" || { echo "::error::modules-load.d/msm-gpu.conf 没写 msm"; exit 1; }
+  echo "  ✓ GPU 模块参数与开机加载配置就位"
+fi
+if want cli; then
+  [ -x "$OUT/usr/local/bin/yazi" ] && [ -x "$OUT/usr/local/bin/ya" ] && [ -x "$OUT/usr/local/bin/ouch" ] || {
+    echo "::error::yazi/ouch 没装到 /usr/local/bin"; exit 1; }
+fi
 
 # Arch 专属 nginx 配置断言
 grep -q '^user http;' "$OUT/etc/nginx/nginx.conf" || { echo "::error::Arch nginx.conf 未设 user http"; exit 1; }
@@ -442,6 +504,7 @@ log "chroot 内配置（Arch）"
 cat > /tmp/setup-chroot-arch.sh <<'CHROOT'
 set -e
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+want() { case " $SOFTWARE_IDS " in *" $1 "*) return 0;; esac; return 1; }
 
 # chroot 里 systemctl enable 可能被 systemd 拒绝，原来的 `|| true` 会把错误吞掉。
 # 这里失败时把真实错误打出来，并按单元 [Install] 的 WantedBy/RequiredBy 手工建软链兜底。
@@ -553,13 +616,19 @@ chmod 775 /srv/files
 usermod -aG fb root 2>/dev/null || true
 
 # nginx：Arch 包没有 sites-enabled，由 arch overlay 的 nginx.conf include
-mkdir -p /etc/nginx/sites-enabled /var/log/nginx
-rm -f /etc/nginx/sites-enabled/*
-for s in typecho ariang; do
-  ln -sf "/etc/nginx/sites-available/$s.conf" "/etc/nginx/sites-enabled/$s.conf"
-done
-nginx -t >/tmp/nginx-t.log 2>&1 || { echo "::error::nginx 配置有误"; cat /tmp/nginx-t.log; exit 1; }
-enable_unit nginx.service || true
+if want aria2 || want typecho; then
+  mkdir -p /etc/nginx/sites-enabled /var/log/nginx
+  rm -f /etc/nginx/sites-enabled/*
+  for s in typecho ariang; do
+    case "$s" in
+      typecho) want typecho || continue ;;
+      ariang)  want aria2  || continue ;;
+    esac
+    ln -sf "/etc/nginx/sites-available/$s.conf" "/etc/nginx/sites-enabled/$s.conf"
+  done
+  nginx -t >/tmp/nginx-t.log 2>&1 || { echo "::error::nginx 配置有误"; cat /tmp/nginx-t.log; exit 1; }
+  enable_unit nginx.service || true
+fi
 
 enable_unit plocate-updatedb.timer || true
 disable_unit php-fpm.service
@@ -574,8 +643,9 @@ if command -v smbpasswd >/dev/null 2>&1; then
   testparm -s >/dev/null 2>&1 || echo "  ::warning::smb.conf 有语法问题"
 fi
 
-mkdir -p /etc/docker /var/lib/docker
-cat > /etc/docker/daemon.json <<'DOCKERD'
+if want docker; then
+  mkdir -p /etc/docker /var/lib/docker
+  cat > /etc/docker/daemon.json <<'DOCKERD'
 {
   "log-driver": "json-file",
   "log-opts": { "max-size": "10m", "max-file": "2" },
@@ -587,6 +657,7 @@ cat > /etc/docker/daemon.json <<'DOCKERD'
   ]
 }
 DOCKERD
+fi
 
 mkdir -p /etc/systemd
 cat > /etc/systemd/zram-generator.conf <<'ZRAM'
@@ -675,8 +746,13 @@ CHROOT
 
 sudo cp /tmp/setup-chroot-arch.sh "$OUT/tmp/setup-chroot-arch.sh"
 sudo chroot "$OUT" /bin/bash -c \
-  "BOARD='$BOARD' KREL='$KREL' DISTRO='$DISTRO' WITH_INITRAMFS='$WITH_INITRAMFS' bash /tmp/setup-chroot-arch.sh"
+  "BOARD='$BOARD' KREL='$KREL' DISTRO='$DISTRO' WITH_INITRAMFS='$WITH_INITRAMFS' SOFTWARE_IDS='$SOFTWARE_IDS' bash /tmp/setup-chroot-arch.sh"
 sudo rm -f "$OUT/tmp/setup-chroot-arch.sh"
+
+# 环境完整性：pacman 本地数据库依赖自洽（核心 + 本次所选软件）
+sudo chroot "$OUT" pacman -Dk >/tmp/pacman-dk.log 2>&1 || {
+  echo "::error::pacman -Dk 失败：rootfs 里依赖数据库不一致"; cat /tmp/pacman-dk.log; exit 1; }
+echo "  ✓ pacman -Dk 通过（依赖完整）"
 
 if sudo test -s "$OUT/etc/motd"; then
   echo "::error::/etc/motd 不是空的"; exit 1
@@ -690,15 +766,21 @@ echo "  ✓ MOTD 已清空"
 # 所以必须 test -L 只认链接本身（或宿主上确实存在的 -e 兼容普通文件）。
 has_link() { sudo test -L "$1" || sudo test -e "$1"; }
 for u in NetworkManager.service sshd.service usb-mode.service wifi-ap.service \
-         nginx.service usb-gadget.service resize-rootfs.service; do
+         usb-gadget.service resize-rootfs.service; do
   has_link "$OUT/etc/systemd/system/multi-user.target.wants/$u" || {
     echo "::error::$u 没有设成开机自启（chroot 里 systemctl enable 失败？）"; exit 1; }
 done
+if want aria2 || want typecho; then
+  has_link "$OUT/etc/systemd/system/multi-user.target.wants/nginx.service" || {
+    echo "::error::nginx.service 没有设成开机自启"; exit 1; }
+fi
 has_link "$OUT/etc/systemd/system/sysinit.target.wants/systemd-timesyncd.service" || {
   echo "::error::systemd-timesyncd.service 没有设成开机自启"; exit 1; }
-if ! has_link "$OUT/etc/systemd/system/sockets.target.wants/cockpit.socket" \
-   && ! has_link "$OUT/etc/systemd/system/multi-user.target.wants/cockpit.socket"; then
-  echo "::error::cockpit.socket 没有设成开机自启"; exit 1
+if want cockpit; then
+  if ! has_link "$OUT/etc/systemd/system/sockets.target.wants/cockpit.socket" \
+     && ! has_link "$OUT/etc/systemd/system/multi-user.target.wants/cockpit.socket"; then
+    echo "::error::cockpit.socket 没有设成开机自启"; exit 1
+  fi
 fi
 echo "  ✓ 关键单元开机自启已落盘"
 

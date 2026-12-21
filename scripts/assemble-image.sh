@@ -31,6 +31,12 @@ UUID=$(uuidgen)
 KREL=$(cat "$KERNEL_DIR/kernel-version.txt" 2>/dev/null || echo unknown)
 NAME="msm8916-${DISTRO}-${SUITE}-${BOARD}"
 
+# 软件清单与 build-rootfs.sh 同源（config/software.conf）；用于 INFO 说明与可选段落
+SOFTWARE="${SOFTWARE:-default}"
+SW_ENV=$(python3 "$REPO/scripts/software.py" --distro "$DISTRO" --selection "$SOFTWARE" --shell) || exit 1
+eval "$SW_ENV"
+want() { case " $SOFTWARE_IDS " in *" $1 "*) return 0;; esac; return 1; }
+
 # ---- 1. extlinux.conf ----
 log "写 extlinux.conf（devicetree=$DTB, root=UUID=$UUID）"
 sudo mkdir -p "$ROOTFS/boot/extlinux"
@@ -134,8 +140,32 @@ elif [ "$DISTRO" = "arch" ]; then
 else
     DOCKER_LABEL="Debian 官方 \`docker.io\` + \`docker-compose\`（v2），开机自启。"
 fi
+# 本次所选服务清单（供 INFO 服务段展示）
+SVC_ANY=0
+SVC_INFO=""
+for _sid in samba aria2 qbittorrent syncthing typecho dufs filebrowser cloudflared frpc mihomo simadmin fn-knock glances; do
+  want "$_sid" || continue
+  SVC_ANY=1
+  case "$_sid" in
+    samba)       SVC_INFO="$SVC_INFO  samba 445" ;;
+    aria2)       SVC_INFO="$SVC_INFO   aria2 6800/6801" ;;
+    qbittorrent) SVC_INFO="$SVC_INFO   qbittorrent 8082" ;;
+    syncthing)   SVC_INFO="$SVC_INFO   syncthing 8384" ;;
+    filebrowser) SVC_INFO="$SVC_INFO   filebrowser 8081" ;;
+    dufs)        SVC_INFO="$SVC_INFO   dufs 5050" ;;
+    typecho)     SVC_INFO="$SVC_INFO   typecho 8083" ;;
+    mihomo)      SVC_INFO="$SVC_INFO   mihomo 9090/ui" ;;
+    simadmin)    SVC_INFO="$SVC_INFO   simadmin 3000" ;;
+    fn-knock)    SVC_INFO="$SVC_INFO   fn-knock 7991" ;;
+    cloudflared) SVC_INFO="$SVC_INFO   cloudflared" ;;
+    frpc)        SVC_INFO="$SVC_INFO   frpc" ;;
+    glances)     SVC_INFO="$SVC_INFO   glances 61208" ;;
+  esac
+done
+
+# 生成 INFO 说明文件（只展开本次选中的软件段落）
 cat > "$OUT/${NAME}.INFO.txt" <<EOF
-MSM8916 Debian/Ubuntu 镜像   ·   Ninethree 构建
+MSM8916 ${OS_LABEL} 镜像   ·   Ninethree 构建
 ================================================
 构建者        : Ninethree
 发行版        : ${DISTRO} ${SUITE}
@@ -144,6 +174,8 @@ MSM8916 Debian/Ubuntu 镜像   ·   Ninethree 构建
 内核          : ${KREL}
 rootfs UUID   : ${UUID}
 构建时间(UTC) : $(date -u +%Y-%m-%dT%H:%M:%SZ)
+软件选择      : ${SOFTWARE}
+包含软件      : ${SOFTWARE_NAMES}
 
 刷机方法
 ------------------------------------------------
@@ -199,17 +231,10 @@ Windows 不会自动给 RNDIS 装驱动，设备管理器里会看到一个带�
       \`nmcli con down WIFI\` 这类写法在本镜像里**无效**——那是参照固件
       （热点是一个 NM 连接）的做法，别照抄。
 
-预装软件：DPanel Lite（中文 Docker 面板）
-------------------------------------------------
-镜像里预置了 compose 模板，首次启动需联网拉镜像（约 80MB）。
+EOF
 
-  dpanel up         启动（之后访问 http://<设备IP>:8807）
-  dpanel            看状态
-  dpanel update     升级
-  dpanel down       停止
-
-面板可管理容器 / 镜像 / 网络 / 卷 / Compose，原生中文界面。
-注意：它挂了 docker.sock，等于宿主机 root 权限，密码要强，别暴露到公网。
+if want cockpit; then
+cat >> "$OUT/${NAME}.INFO.txt" <<EOF
 
 预装软件：Cockpit
 ------------------------------------------------
@@ -230,7 +255,31 @@ Windows 不会自动给 RNDIS 装驱动，设备管理器里会看到一个带�
   应用        预装服务的开关台（启动/停止/重启/打开/日志 + 程序与配置路径）
   文件搜索    全盘文件名搜索（自带文件浏览器只能搜当前目录）
 
-预装软件：一体化服务（默认全部不自启）
+EOF
+fi
+
+if want docker; then
+cat >> "$OUT/${NAME}.INFO.txt" <<EOF
+
+可选软件：DPanel Lite（中文 Docker 面板，随 docker 选项一起启用）
+------------------------------------------------
+镜像里预置了 compose 模板，首次启动需联网拉镜像（约 80MB）。
+
+  dpanel up         启动（之后访问 http://<设备IP>:8807）
+  dpanel            看状态
+  dpanel update     升级
+  dpanel down       停止
+
+面板可管理容器 / 镜像 / 网络 / 卷 / Compose，原生中文界面。
+注意：它挂了 docker.sock，等于宿主机 root 权限，密码要强，别暴露到公网。
+
+EOF
+fi
+
+if [ "$SVC_ANY" = 1 ]; then
+cat >> "$OUT/${NAME}.INFO.txt" <<EOF
+
+可选服务（仅本次所选的会预装；全部默认不自启）
 ------------------------------------------------
 464MB 内存装不下十几个服务同时跑，所以约定是「装好、默认不启、按需开」。
 「开过就记住」：svc up 会同时 enable，断电重启后仍是启动状态；svc down 取消。
@@ -241,9 +290,15 @@ Windows 不会自动给 RNDIS 装驱动，设备管理器里会看到一个带�
   svc where <名字>         程序 / 配置 / 数据 的实际路径
   svc open <名字>          打印访问地址与初始密码提示
 
-  samba 445   aria2 6800/6801   qbittorrent 8082   syncthing 8384
-  filebrowser 8081   dufs 5050   typecho 8083   mihomo 9090/ui
-  simadmin 3000   fn-knock 7991   cloudflared / frpc 无面板
+EOF
+if [ -n "$SVC_INFO" ]; then echo "$SVC_INFO" >> "$OUT/${NAME}.INFO.txt"; fi
+cat >> "$OUT/${NAME}.INFO.txt" <<EOF
+
+
+EOF
+fi
+
+cat >> "$OUT/${NAME}.INFO.txt" <<EOF
 
 另有几条独立命令（不是常驻服务）：
   temp                     各温度传感器读数
@@ -284,11 +339,19 @@ exfat 与 NTFS 走用户态驱动（exfat-fuse / ntfs-3g）——本机内核没
   btop                      彩色资源监控（CPU/内存/磁盘/网络/进程）
   yazi (ya)                 终端文件管理器，支持预览/搜索/批量操作
   cmatrix                   终端代码雨（纯观赏）
+  git fd rg fzf zoxide      版本控制、文件查找、文本搜索、模糊筛选、目录跳转
+  glow ouch                 终端 Markdown 渲染、压缩包查看/解压
+  chafa 7z pdftoppm jq resvg  yazi 预览依赖（图片字符图、压缩包、PDF、JSON、SVG）
 
 登录提示（MOTD）是空的：内容都搬到 msm8916-help 里了。
 Cockpit 那行动态的 "Web console: ..." 也已去掉（不是通用内容）。
 
-预装软件：Docker
+EOF
+
+if want docker; then
+cat >> "$OUT/${NAME}.INFO.txt" <<EOF
+
+可选软件：Docker（仅当 software 含 docker 时出现）
 ------------------------------------------------
 ${DOCKER_LABEL}
 
@@ -301,15 +364,26 @@ ${DOCKER_LABEL}
 
 本机内存 464MB，跑容器请加 --memory 限制，优先用小镜像。
 
-预装软件：fn-knock
+EOF
+fi
+
+if want fn-knock; then
+cat >> "$OUT/${NAME}.INFO.txt" <<EOF
+
+可选软件：fn-knock（仅当 software 含 fn-knock 时出现）
 ------------------------------------------------
-自托管安全网关（反向代理 + 认证 + WAF + DDNS + 内网穿透），已随镜像装好并开机自启。
+自托管安全网关（反向代理 + 认证 + WAF + DDNS + 内网穿透），已装好、默认不自启；用 `svc up fn-knock` 开。
 
   管理面板  http://<设备IP>:7991    ← 第一次打开会让你设置管理密码
   业务入口  7999
   命令行    knock                   ← 服务管理 / 端口配置 / 更新 / 日志
 
 注意：不要把 7991 直接暴露到公网，远程管理请走 VPN 或配好 HTTPS 反代。
+
+EOF
+fi
+
+cat >> "$OUT/${NAME}.INFO.txt" <<EOF
 
 关于 4G / 插卡
 ------------------------------------------------
