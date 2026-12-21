@@ -116,6 +116,13 @@ PKGS="$PKGS,nftables,etherwake"
 # 用 vim-tiny 而不是 vim：完整 vim 要拉 vim-runtime（38MB），而这机器上
 # 就是改改配置文件、看看日志，tiny 够用（命令兼容，只是没有语法高亮和插件）。
 PKGS="$PKGS,vim-tiny,tmux,file,tree,zip,ncdu,zstd,btop,cmatrix"
+# yazi 的预览/搜索依赖，都很小；缺了它们 yazi 只能预览纯文本：
+#   chafa          没有图形协议终端时的字符/色块图兜底
+#   7zip           压缩包预览（提供 /usr/bin/7z）
+#   poppler-utils  PDF 预览（pdftoppm）
+#   jq             JSON 预览
+#   resvg          SVG 预览
+PKGS="$PKGS,chafa,7zip,poppler-utils,jq,resvg"
 # 外接存储：本机内核只编了 ext4/vfat/f2fs，没有 exfat、ntfs3 模块，
 # 所以 exfat 与 NTFS 必须装用户态驱动；plocate 给「文件搜索」页做全盘索引。
 PKGS="$PKGS,exfat-fuse,ntfs-3g,plocate"
@@ -499,8 +506,8 @@ for b in opt/dufs/dufs opt/cloudflared/cloudflared opt/frp/frpc opt/mihomo/mihom
          usr/local/bin/yazi usr/local/bin/ya; do
     chk_arch "$OUT/$b"
 done
-for b in usr/bin/btop usr/bin/cmatrix; do
-    sudo test -x "$OUT/$b" || { echo "::error::rootfs 里缺 $b（btop/cmatrix 没装上？）"; exit 1; }
+for b in usr/bin/btop usr/bin/cmatrix usr/bin/chafa usr/bin/7z usr/bin/pdftoppm usr/bin/jq usr/bin/resvg; do
+    sudo test -x "$OUT/$b" || { echo "::error::rootfs 里缺 $b（btop/cmatrix/yazi 预览依赖没装上？）"; exit 1; }
 done
 [ -f "$OUT/opt/ariang/index.html" ] || { echo "::error::AriaNg 静态页缺失"; exit 1; }
 [ -f "$OUT/srv/typecho/index.php" ] || { echo "::error::Typecho 程序缺失"; exit 1; }

@@ -158,6 +158,7 @@ PKGS_ARCH="
   samba aria2 qbittorrent-nox syncthing
   nftables iptables wol
   vim tmux file tree zip unzip ncdu ntfs-3g plocate btop cmatrix
+  chafa 7zip poppler jq resvg
   glances python-jinja
   curl wget rsync htop fastfetch
 "
@@ -168,7 +169,7 @@ sudo chroot "$OUT" /bin/bash -c "export LC_ALL=C; pacman -Syu --noconfirm --need
 # 安装完整性断言：缺一个关键二进制就早退，别拖到 chroot 配置阶段
 for f in usr/bin/pacman usr/bin/systemctl usr/bin/nginx usr/bin/php-fpm usr/bin/glances \
          usr/lib/cockpit/cockpit-ws usr/bin/dockerd usr/bin/smbd usr/bin/aria2c usr/bin/sshd \
-         usr/bin/btop usr/bin/cmatrix; do
+         usr/bin/btop usr/bin/cmatrix usr/bin/chafa usr/bin/7z usr/bin/pdftoppm usr/bin/jq usr/bin/resvg; do
   sudo test -x "$OUT/$f" || { echo "::error::rootfs 里缺 $f"; exit 1; }
 done
 echo "  ✓ 关键可执行文件齐全"
