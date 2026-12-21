@@ -200,7 +200,7 @@ jobs:
                       report.append(f'| {n} | {"OK" if good else "取不到"} |')
                   report.append('')
               report.append('还需人工跟的地方（工作流不会动）：')
-              report.append('- `README.md` 的「目标发行版」表格与发布标签命名示例')
+              report.append('- `README.md` 的「两个发行版」表格与 Release 命名示例')
               report.append('- `docs/成果汇总.md` 里的发行版描述')
           if not changed and not blocked and not errs:
               report.append('\n配置里的版本就是上游当前稳定版，无需改动。')
