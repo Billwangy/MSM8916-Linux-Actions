@@ -367,7 +367,7 @@ ${DOCKER_LABEL}
 EOF
 fi
 
-if [ -x "$OUT/usr/bin/bluetoothctl" ]; then
+if [ -x "$ROOTFS/usr/bin/bluetoothctl" ]; then
 cat >> "$OUT/${NAME}.INFO.txt" <<EOF
 
 蓝牙（bluez，默认关闭）
